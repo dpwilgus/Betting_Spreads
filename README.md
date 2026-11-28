@@ -162,3 +162,12 @@ Push a version tag (for example, `v2.0.0`) to trigger GitHub Actions. It builds 
 git tag v2.0.0
 git push origin v2.0.0
 ```
+
+## Free-tier analysis profile
+
+The free-first branch uses one successful AI provider per matchup by default. The provider chain automatically falls back to the next configured provider when a request fails, is truncated, or returns invalid analysis. It does not spend tokens querying every configured provider for an ensemble by default.
+
+The compact free-tier workbook focuses on five ranked betting opportunities, exactly three anytime touchdown candidates, material injury/news impact, and source links. It omits sneaky props and underdog/upset watch. The single optional game-level recommendation is restricted to full-game moneyline, spread, or total markets; first-half and first-quarter markets are excluded.
+
+To opt into the more expensive multi-provider ensemble when desired, set `BETTING_AI_ENSEMBLE=1` before launching. Without that setting, configured providers remain available as automatic fallbacks. The research prompt budget is capped at 24,000 characters, while prioritizing verified quotes, injury/news, and balanced player usage evidence.
+

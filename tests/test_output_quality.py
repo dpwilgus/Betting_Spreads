@@ -544,10 +544,10 @@ class OutputQualityRuleTests(unittest.TestCase):
         td_header = row_by_title["ANYTIME TOUCHDOWN SCORERS"] + 1
         self.assertIn("Offensive TDs/G", sheet.cell(td_header, 6).value)
         self.assertEqual(sheet.cell(td_header + 1, 6).value, "Offensive TDs: 0.8 season / 1.0 last 3")
-        sneaky = row_by_title["SNEAKY PROPS & LADDER OPPORTUNITIES"]
+        self.assertNotIn("SNEAKY PROPS & LADDER OPPORTUNITIES", row_by_title)
+        self.assertNotIn("UNDERDOG / UPSET WATCH", row_by_title)
         injuries = row_by_title["INJURY / NEWS IMPACT ANALYSIS"]
         limitations = row_by_title["DATA LIMITATIONS"]
-        self.assertLess(sneaky, injuries)
         self.assertLess(injuries, limitations)
 
 

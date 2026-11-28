@@ -278,39 +278,11 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         "No model-only player-prop leans met the evidence threshold."
     )
     next_pick_row = write_pick_section(
-        next_pick_row, "GAME-LEVEL BETS (FULL GAME / 1ST HALF / 1ST QUARTER)", game_picks,
+        next_pick_row, "GAME-LEVEL BET (FULL GAME ONLY)", game_picks,
         "No game-level bets met the evidence threshold for this matchup."
     )
-    underdog_rows = analysis.get("underdog_analysis", [])
-    underdog_start = max(16, next_pick_row + 1)
-    sheet.cell(underdog_start, 1, "UNDERDOG / UPSET WATCH")
-    sheet.cell(underdog_start, 1).font = white_bold
-    sheet.cell(underdog_start, 1).fill = navy
-    sheet.merge_cells(start_row=underdog_start, start_column=1, end_row=underdog_start, end_column=8)
-    underdog_headers = [
-        "Underdog", "Spread", "Cover Probability", "Outright Upset Probability",
-        "Assessment", "Rationale", "Risk Factors", "Evidence Quality",
-    ]
-    for col, value in enumerate(underdog_headers, 1):
-        _style_header(sheet.cell(underdog_start + 1, col, value))
-    if not underdog_rows:
-        sheet.merge_cells(start_row=underdog_start + 2, start_column=1, end_row=underdog_start + 2, end_column=8)
-        sheet.cell(underdog_start + 2, 1, "No supported underdog assessment was returned; do not infer a value bet.")
-        sheet.cell(underdog_start + 2, 1).alignment = Alignment(wrap_text=True)
-    for row_num, dog in enumerate(underdog_rows, underdog_start + 2):
-        values = [
-            dog.get("underdog", ""), dog.get("spread", "Not verified"),
-            f"{float(dog.get('cover_probability', 0)):.1f}%",
-            f"{float(dog.get('upset_probability', 0)):.1f}%",
-            dog.get("recommendation", "Pass"), dog.get("rationale", ""),
-            dog.get("risk_factors", ""), dog.get("evidence_quality", "Limited"),
-        ]
-        for col, value in enumerate(values, 1):
-            cell = sheet.cell(row_num, col, value)
-            cell.alignment = Alignment(wrap_text=True, vertical="top")
-            cell.border = Border(bottom=thin_gray)
-        sheet.row_dimensions[row_num].height = 62
-    td_start = underdog_start + max(len(underdog_rows), 1) + 4
+    td_start = next_pick_row + 1
+    sheet.cell(td_start, 1, "ANYTIME TOUCHDOWN SCORERS")
     sheet.cell(td_start, 1, "ANYTIME TOUCHDOWN SCORERS")
     sheet.cell(td_start, 1).font = white_bold
     sheet.cell(td_start, 1).fill = navy
@@ -342,40 +314,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 cell.fill = light
         sheet.row_dimensions[row_num].height = 65
 
-    # Keep the existing sneaky-prop section; detailed player averages appear beside the relevant picks.
-    sneaky_start = td_start + max(len(scorers), 1) + 4
-    sneaky_props = analysis.get("sneaky_props", [])
-    sneaky_props = sneaky_props if isinstance(sneaky_props, list) else []
-    sneaky_headers = ["Rank", "Player / Team", "Sneaky Prop / Ladder", "Market Line",
-        "Model Threshold", "Hit Probability", "Confidence", "Why It Has Upside",
-        "Availability / Evidence", "Risk Factors", "Data Quality"]
-    sheet.cell(sneaky_start, 1, "SNEAKY PROPS & LADDER OPPORTUNITIES")
-    sheet.cell(sneaky_start, 1).font = white_bold
-    sheet.cell(sneaky_start, 1).fill = navy
-    sheet.merge_cells(start_row=sneaky_start, start_column=1, end_row=sneaky_start, end_column=11)
-    for col, value in enumerate(sneaky_headers, 1):
-        _style_header(sheet.cell(sneaky_start + 1, col, value))
-    if not sneaky_props:
-        sheet.merge_cells(start_row=sneaky_start + 2, start_column=1, end_row=sneaky_start + 2, end_column=11)
-        sheet.cell(sneaky_start + 2, 1, "No additional sportsbook-verified high-upside player prop met the evidence threshold.")
-    for offset, pick in enumerate(sneaky_props):
-        row_num = sneaky_start + 2 + offset
-        values = [offset + 1, pick.get("player_or_team", ""), pick.get("bet_description", ""),
-            pick.get("market_line", "NOT VERIFIED — MODEL IDEA ONLY"), pick.get("play_threshold", ""),
-            f"{pick.get('estimated_hit_probability', 0):.1f}%", pick.get("confidence", ""),
-            pick.get("statistical_rationale", ""),
-            f"{pick.get('availability', 'No injury designation found')} — {pick.get('availability_evidence', '')}",
-            pick.get("risk_factors", ""), pick.get("data_quality", "")]
-        for col, value in enumerate(values, 1):
-            cell = sheet.cell(row=row_num, column=col, value=value)
-            cell.alignment = Alignment(wrap_text=True, vertical="top")
-            cell.border = Border(bottom=thin_gray)
-            if row_num % 2 == 0:
-                cell.fill = light
-        sheet.row_dimensions[row_num].height = 78
-
-    # Keep injury/news impacts near the bottom without a separate player-usage table.
-    injury_start = sneaky_start + max(len(sneaky_props), 1) + 4
+    injury_start = td_start + max(len(scorers), 1) + 4
+    impacts = analysis.get("injury_impact", [])
     impacts = analysis.get("injury_impact", [])
     sheet.cell(injury_start, 1, "INJURY / NEWS IMPACT ANALYSIS")
     sheet.cell(injury_start, 1).font = white_bold
@@ -737,17 +677,16 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
     structurally_complete = (
         isinstance(cached.get("picks"), list)
         and isinstance(cached.get("touchdown_scorers"), list)
-        and len(cached["touchdown_scorers"]) <= 5
-        and cached.get("analysis_version") == 14
-        and isinstance(cached.get("underdog_analysis"), list)
+        and len(cached["touchdown_scorers"]) == 3
+        and len(cached["picks"]) <= 5
+        and cached.get("analysis_version") == 15
         and isinstance(cached.get("player_research_summary"), list)
         and bool(cached.get("ai_provider"))
     )
     if not structurally_complete:
         return False
     usable_sections = (
-        "picks", "touchdown_scorers", "sneaky_props",
-        "injury_impact", "underdog_analysis",
+        "picks", "touchdown_scorers", "injury_impact",
     )
     return any(
         isinstance(cached.get(section), list) and bool(cached[section])

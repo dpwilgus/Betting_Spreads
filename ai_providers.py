@@ -17,7 +17,7 @@ import certifi
 import keyring
 
 SERVICE_NAME = "Betting Spreads"
-PROVIDER_ORDER = ("gemini", "groq", "openrouter", "nvidia")  # Every configured provider participates in the ensemble.
+PROVIDER_ORDER = ("gemini", "groq", "openrouter", "nvidia")  # Ordered fallback chain; ensemble is opt-in.
 _SKIP_PROVIDER_FOR_RUN: set[str] = set()
 _CONFIGURED_PROVIDERS_CACHE: list[tuple["Provider", str]] | None = None
 _PROVIDER_USAGE: dict[str, dict[str, int]] = {}
@@ -289,7 +289,7 @@ def _call_provider(
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": 3500},
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": 2800},
         }
         result = _request_json(url, payload, {})
     else:
@@ -304,7 +304,7 @@ def _call_provider(
         if provider.name == "nvidia":
             # NVIDIA's hosted Nemotron endpoint uses max_tokens. Its API does
             # not guarantee JSON mode, so rely on the prompt and our validator.
-            payload["max_tokens"] = int(os.environ.get("NVIDIA_MAX_TOKENS", "5000"))
+            payload["max_tokens"] = int(os.environ.get("NVIDIA_MAX_TOKENS", "3500"))
             # Nemotron 3 Ultra defaults to high-effort internal reasoning. Those
             # tokens consume the same max_tokens budget as the JSON answer. Keep
             # reasoning off by default for this structured-output workload; users
@@ -467,7 +467,7 @@ def generate_json(
             except (ValueError, KeyError, RuntimeError) as exc:
                 # Give the same provider actionable validation feedback instead of
                 # spending a retry on an identical prompt. This is especially useful
-                # for structured fields such as the required underdog assessment.
+                # for structured fields such as the required output schema.
                 if attempt == 0:
                     request_user_prompt = (
                         provider_user
@@ -498,9 +498,21 @@ def generate_json_ensemble(
     validator: Callable[[dict[str, Any]], None] | None = None,
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
 ) -> tuple[list[tuple[dict[str, Any], str]], list[str], list[str]]:
-    """Ask every configured provider for an independent analysis; retain healthy responses."""
+    """Use one successful provider with automatic fallback; opt into multi-model voting explicitly."""
     configured = ensure_configured()
     configured_names = [provider.name for provider, _ in configured]
+    ensemble_enabled = os.environ.get("BETTING_AI_ENSEMBLE", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    if not ensemble_enabled:
+        result, provider_name = generate_json(
+            system_prompt,
+            user_prompt,
+            validator=validator,
+            prompt_factory=prompt_factory,
+        )
+        return [(result, provider_name)], [], configured_names
+
     results: list[tuple[dict[str, Any], str]] = []
     failures: list[str] = []
     for provider, _key in configured:
@@ -516,8 +528,8 @@ def generate_json_ensemble(
         except Exception as exc:
             failures.append(f"{provider.name}: {exc}")
     if not results:
-        details = "\\n".join(failures)
+        details = "\n".join(failures)
         raise RuntimeError(
-            "No configured AI provider returned a valid matchup analysis.\\n" + details
+            "No configured AI provider returned a valid matchup analysis.\n" + details
         )
     return results, failures, configured_names

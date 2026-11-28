@@ -21,11 +21,9 @@ class MatchupFilterTests(unittest.TestCase):
         cached = {
             "picks": [],
             "touchdown_scorers": [],
-            "sneaky_props": [],
             "injury_impact": [],
-            "underdog_analysis": [],
             "player_research_summary": [],
-            "analysis_version": 14,
+            "analysis_version": 15,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
@@ -33,18 +31,13 @@ class MatchupFilterTests(unittest.TestCase):
     def test_cache_with_any_usable_analysis_section_is_complete(self):
         base = {
             "picks": [],
-            "touchdown_scorers": [],
-            "sneaky_props": [],
+            "touchdown_scorers": [{}, {}, {}],
             "injury_impact": [],
-            "underdog_analysis": [],
             "player_research_summary": [],
-            "analysis_version": 14,
+            "analysis_version": 15,
             "ai_provider": "groq",
         }
-        for section in (
-            "picks", "touchdown_scorers", "sneaky_props",
-            "injury_impact", "underdog_analysis",
-        ):
+        for section in ("picks", "injury_impact"):
             with self.subTest(section=section):
                 cached = {**base, section: [{"evidence": "validated output"}]}
                 self.assertTrue(_cached_analysis_is_complete(cached))
@@ -101,7 +94,7 @@ class MatchupFilterTests(unittest.TestCase):
         )
         self.assertEqual(scoreboard_url(), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
 
-    def test_matchup_sheet_displays_underdog_watch_and_compacted_status(self):
+    def test_matchup_sheet_omits_paid_only_sections_and_shows_compacted_status(self):
         workbook = Workbook()
         workbook.remove(workbook.active)
         game = {
@@ -141,9 +134,9 @@ class MatchupFilterTests(unittest.TestCase):
         _write_matchup_sheet(workbook, game, analysis, set())
         sheet = workbook.worksheets[0]
         values = [cell.value for row in sheet.iter_rows() for cell in row if cell.value]
-        self.assertIn("UNDERDOG / UPSET WATCH", values)
-        self.assertIn("New England Patriots", values)
-        self.assertIn("+2.5", values)
+        self.assertNotIn("UNDERDOG / UPSET WATCH", values)
+        self.assertNotIn("SNEAKY PROPS & LADDER OPPORTUNITIES", values)
+        self.assertIn("INJURY / NEWS IMPACT ANALYSIS", values)
         self.assertIn("COMPACTED (12,000 chars)", sheet["A3"].value)
 
     def test_filter_rejects_unknown_matchup(self):

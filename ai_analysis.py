@@ -11,7 +11,7 @@ from ai_providers import generate_json_ensemble
 from live_research import collect_game_research
 from prop_averages import attach_per_game_averages
 
-MAX_RESEARCH_PROMPT_CHARS = 40000
+MAX_RESEARCH_PROMPT_CHARS = 24000
 
 
 def _compact_matchup_evidence(section: str) -> str:
@@ -161,26 +161,8 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
     "properties": {
         "summary": {"type": "string"},
         "game_script": {"type": "string"},
-        "underdog_analysis": {
-            "type": "array", "minItems": 0, "maxItems": 1,
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "properties": {
-                    "underdog": {"type": "string"},
-                    "spread": {"type": "string"},
-                    "cover_probability": {"type": "number"},
-                    "upset_probability": {"type": "number"},
-                    "recommendation": {"type": "string", "enum": ["Bet underdog spread", "Upset moneyline", "Monitor", "Pass"]},
-                    "rationale": {"type": "string"},
-                    "risk_factors": {"type": "string"},
-                    "evidence_quality": {"type": "string", "enum": ["Strong", "Moderate", "Limited"]},
-                },
-                "required": ["underdog", "spread", "cover_probability", "upset_probability",
-                    "recommendation", "rationale", "risk_factors", "evidence_quality"],
-            },
-        },
         "picks": {
-            "type": "array", "minItems": 0,
+            "type": "array", "minItems": 5, "maxItems": 5,
             "items": {
                 "type": "object", "additionalProperties": False,
                 "properties": {
@@ -203,23 +185,8 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
                 ],
             },
         },
-        "sneaky_props": {
-            "type": "array", "maxItems": 8,
-            "items": {"type": "object", "additionalProperties": False,
-                "properties": {
-                    "rank": {"type": "integer"}, "market_type": {"type": "string", "enum": ["Player Prop", "Game Prop"]},
-                    "player_or_team": {"type": "string"}, "bet_description": {"type": "string"},
-                    "market_line": {"type": "string"}, "play_threshold": {"type": "string"},
-                    "estimated_hit_probability": {"type": "number"}, "confidence": {"type": "integer"},
-                    "statistical_rationale": {"type": "string"}, "risk_factors": {"type": "string"},
-                    "data_quality": {"type": "string", "enum": ["Strong", "Moderate", "Limited"]}
-                },
-                "required": ["rank","market_type","player_or_team","bet_description","market_line","play_threshold",
-                    "estimated_hit_probability","confidence","statistical_rationale","risk_factors","data_quality"]
-            }
-        },
         "touchdown_scorers": {
-            "type": "array", "minItems": 0, "maxItems": 5,
+            "type": "array", "minItems": 3, "maxItems": 3,
             "items": {
                 "type": "object", "additionalProperties": False,
                 "properties": {
@@ -272,7 +239,7 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
         "data_gaps": {"type": "array", "maxItems": 6, "items": {"type": "string"}},
     },
     "required": [
-        "summary", "game_script", "picks", "sneaky_props", "touchdown_scorers",
+        "summary", "game_script", "picks", "touchdown_scorers",
         "injury_impact", "data_gaps",
     ],
 }
@@ -835,29 +802,24 @@ def _validate_analysis(
     expected_underdog: str | None = None,
     expected_spread: float | None = None,
 ) -> None:
-    # Keep require_underdog accepted for existing callers, but treat this
-    # supplemental section as optional so its omission cannot erase valid picks.
-    data.setdefault("underdog_analysis", [])
     if not isinstance(data.get("summary"), str) or not isinstance(data.get("game_script"), str):
         raise RuntimeError("AI response is missing the matchup summary or game script.")
-    # Underdog analysis is valuable, but it is a supplemental section. A
-    # malformed or omitted underdog row must never discard otherwise usable
-    # matchup analysis; the sanitizer records a visible data-gap warning.
-    _sanitize_underdog_analysis(
-        data, team_names, expected_underdog=expected_underdog,
-        expected_spread=expected_spread,
-    )
+    if require_underdog or "underdog_analysis" in data:
+        data.setdefault("underdog_analysis", [])
+        _sanitize_underdog_analysis(
+            data, team_names, expected_underdog=expected_underdog,
+            expected_spread=expected_spread,
+        )
+    underdog_response = data.get("underdog_analysis", [])
     picks = data.get("picks")
     scorers = data.get("touchdown_scorers")
-    if not isinstance(picks, list):
-        raise RuntimeError("AI response betting opportunities must be a list.")
-    if not isinstance(scorers, list) or len(scorers) > 5:
-        raise RuntimeError("AI response may contain at most five preliminary touchdown candidates.")
+    if not isinstance(picks, list) or len(picks) > 5:
+        raise RuntimeError("AI response must contain at most five betting opportunities.")
+    if not isinstance(scorers, list) or len(scorers) > 3:
+        raise RuntimeError("AI response may contain at most three touchdown candidates.")
     # These are optional output sections. Treat omitted sections as empty rather
     # than rejecting otherwise valid analyses that contain picks or TD candidates.
-    sneaky_response = data.get("sneaky_props", [])
     injury_response = data.get("injury_impact", [])
-    underdog_response = data.get("underdog_analysis", [])
 
     if not isinstance(data.get("data_gaps"), list):
         data["data_gaps"] = []
@@ -952,10 +914,7 @@ def _validate_analysis(
                 continue
             valid_injury_response = True
             break
-    if not any((
-        picks, scorers, sneaky_response if isinstance(sneaky_response, list) else [],
-        valid_injury_response, underdog_response,
-    )):
+    if not any((picks, scorers, valid_injury_response, underdog_response)):
         raise RuntimeError(
             "AI response contains no usable matchup analysis: all picks, touchdown candidates, "
             "injury impacts, sneaky props, and underdog assessment are empty."
@@ -984,21 +943,6 @@ def _validate_analysis(
                     "AI suggested a player prop for someone not found on either current ESPN roster: "
                     + str(item.get("player_or_team", ""))
                 )
-    sneaky = data.setdefault("sneaky_props", [])
-    if not isinstance(sneaky, list) or len(sneaky) > 8:
-        raise RuntimeError("AI sneaky_props must be a list of at most eight ideas.")
-    for item in sneaky:
-        probability = float(item.get("estimated_hit_probability", -1))
-        confidence = int(item.get("confidence", 0))
-        if not 0 <= probability <= 100 or not 1 <= confidence <= 10:
-            raise RuntimeError("AI returned an invalid sneaky-prop probability or confidence.")
-        if item.get("market_type") not in ("Player Prop", "Game Prop"):
-            raise RuntimeError("AI returned an unsupported sneaky-prop market type.")
-        if not all(item.get(field) for field in (
-            "player_or_team", "bet_description", "market_line", "play_threshold",
-            "statistical_rationale", "risk_factors", "data_quality",
-        )):
-            raise RuntimeError("AI sneaky prop is missing required evidence fields.")
     for item in scorers:
         probability = float(item.get("estimated_td_probability", -1))
         confidence = int(item.get("confidence", 0))
@@ -1625,6 +1569,39 @@ def _filter_game_level_picks(
     return gaps
 
 
+def _filter_free_tier_game_picks(data: dict[str, Any]) -> list[str]:
+    """Keep at most one full-game recommendation; reject partial-game markets."""
+    gaps = []
+    retained = []
+    game_pick_kept = False
+    partial_game_pattern = re.compile(
+        r"\b(?:1st|first)[- ]?(?:half|quarter|qtr)|\b(?:1h|1q)\b|"
+        r"\b(?:first[- ]half|first[- ]quarter)\b",
+        re.IGNORECASE,
+    )
+    for pick in data.get("picks", []):
+        if not isinstance(pick, dict) or pick.get("market_type") != "Game Prop":
+            retained.append(pick)
+            continue
+        description = " ".join(str(pick.get(field) or "") for field in (
+            "bet_description", "play_threshold", "market_line"
+        ))
+        if partial_game_pattern.search(description):
+            gaps.append(
+                f"Removed partial-game recommendation {pick.get('bet_description')}: free tier supports full-game markets only."
+            )
+            continue
+        if game_pick_kept:
+            gaps.append(
+                f"Removed additional game-level recommendation {pick.get('bet_description')}: free tier allows one full-game recommendation per matchup."
+            )
+            continue
+        retained.append(pick)
+        game_pick_kept = True
+    data["picks"] = retained[:5]
+    return gaps
+
+
 def _remove_contradictory_period_game_picks(
     data: dict[str, Any],
     team_names: tuple[str, str],
@@ -1918,7 +1895,7 @@ def _merge_provider_analyses(
         int(item.get("model_votes", 0)), int(item.get("confidence", 0)),
         float(item.get("estimated_td_probability", 0)),
     ), reverse=True)
-    data["touchdown_scorers"] = scorers[:5]
+    data["touchdown_scorers"] = scorers[:3]
 
     impacts = []
     seen_impacts = set()
@@ -1952,7 +1929,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     # Restore the fuller gold-standard analysis method and independent quality review.
     instructions = (
         (base / "NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
-        + "\\n\\nQUALITY REVIEW CHECKLIST\\n"
+        + "\n\nQUALITY REVIEW CHECKLIST\n"
         + (base / "PROBABILITY_REVIEW.md").read_text(encoding="utf-8")
     )
     matchup = f"{game['Away Team']} at {game['Home Team']}"
@@ -1973,15 +1950,17 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     user_prefix = (
         f"Analyze this upcoming NFL matchup: {matchup}. Kickoff: {game.get('Game Date (ET)', 'Not supplied')}. "
         f"ESPN line: {game.get('Betting Line', 'Unavailable')}. "
-        f"Status: {game.get('Game Status', 'Not supplied')}.\\n"
+        f"Status: {game.get('Game Status', 'Not supplied')}.\n"
         "Use supplied research only; never invent stats, injuries, markets, prices, sources or dates. "
-        "Return JSON only with summary, game_script, underdog_analysis, picks, sneaky_props, "
-        "touchdown_scorers (up to 5), injury_impact and data_gaps. Include all schema fields. "
+        "Return JSON only with summary, game_script, picks, exactly three touchdown_scorers, "
+        "injury_impact and data_gaps. Include all schema fields. "
         f"Only these teams: {team_names[0]} and {team_names[1]}. "
         "The primary objective is to identify the strongest VERIFIED PLAYER PROPS from the "
         "supplied Odds API quotes. Evaluate the full quoted candidate pool before considering "
-        "game-level bets. Target up to five verified player props when evidence supports them; "
-        "do not fill the list with game bets merely to reach a count. Every selected player prop "
+        "game-level bets. Return exactly five ranked opportunities, prioritizing verified player props. "
+        "Include at most one full-game game-level recommendation when it ranks among the strongest options. "
+        "If later-ranked opportunities are weaker, lower confidence and mark data quality Limited. "
+        "Never invent statistics, lines, or sources to fill the list. Every selected player prop "
         "must match an exact supplied player, market, side, point, price and sportsbook quote. "
         "For Over/Under props, begin bet_description with the exact side and numeric line "
         "(for example, 'Over 50.5 rushing yards'); do not paraphrase or round the point. "
@@ -1989,14 +1968,12 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "a sportsbook line. Review the researched starters, usage leaders and named injury "
         "beneficiaries. Compare each exact threshold with season and last-three-game averages, "
         "opportunity volume and opponent matchup. Model-only leans remain separate and are never "
-        "described as verified. After player props, evaluate full-game moneyline, spread and total "
-        "quotes. "
-        "Do not recommend unquoted 1Q/1H lines, invented team totals, or conflicting spreads; "
+        "described as verified. Evaluate only full-game moneyline, spread and total quotes for the single game-level slot. "
+        "Never recommend first-half, first-quarter, team-total, or other partial-game markets; "
+        "do not invent team totals or use conflicting spreads. "
         "do not pair one team's moneyline and spread. "
-        "For a numeric spread, attempt one assessment for the team receiving points, using its "
-        "exact team and positive spread; separate cover and outright-upset probabilities. "
-        "Monitor/Pass is valid; if the assessment cannot be supported, leave it empty and disclose "
-        "the gap. Never default to the favorite. "
+        "For a numeric spread, use the exact team and spread direction from verified full-game evidence. "
+        "Do not add a separate underdog or upset assessment. "
         "TDs require the player's own scoring role; passing TDs do not qualify a QB. "
         "Injury/news impacts: only material offensive absences, key defensive stars and verified "
         "role/QB news; investigate named replacements without assuming inherited production. "
@@ -2006,7 +1983,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "Schefter ESPN reports. Return no more than five material injury/news impacts. "
         "summary <= 90 words; game_script <= 65; statistical_rationale <= 24 words; "
         "risk_factors <= 14 words; return no more than five material injury/news impacts; "
-        "data_gaps <= 4 short items. No commentary outside JSON.\\n"
+        "data_gaps <= 4 short items. No commentary outside JSON.\n"
     )
 
     prompt_metadata: dict[str, tuple[bool, bool, int]] = {}
@@ -2032,39 +2009,14 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             len(bounded) < len(str(original_research or "")) and not was_truncated,
             len(bounded),
         )
-        underdog_format = _underdog_format_instruction(
-            expected_underdog, expected_spread
-        )
         return (
             instructions,
-            user_prefix + underdog_format
-            + "\nINDEPENDENT RESEARCH AND SOURCE MATERIAL:\n" + bounded,
+            user_prefix + "\nINDEPENDENT RESEARCH AND SOURCE MATERIAL:\n" + bounded,
         )
 
     rosters = research.get("rosters")
-    spread_match = re.search(
-        r"([A-Za-z]{2,3})\s*([+-]\d+(?:\.\d+)?)",
-        str(game.get("Betting Line") or ""),
-    )
-    expected_underdog = None
-    expected_spread = None
-    if spread_match:
-        spread_team = _team_key(spread_match.group(1))
-        spread_value = float(spread_match.group(2))
-        expected_spread = abs(spread_value)
-        favorite_team = spread_team if spread_value < 0 else (
-            _team_key(team_names[0]) if spread_team == _team_key(team_names[1])
-            else _team_key(team_names[1])
-        )
-        expected_underdog = next(
-            (team for team in team_names if _team_key(team) != favorite_team),
-            None,
-        )
     validator = lambda result: _validate_analysis(
         result, rosters=rosters, team_names=team_names,
-        require_underdog=bool(spread_match),
-        expected_underdog=expected_underdog,
-        expected_spread=expected_spread,
     )
     provider_results, provider_failures, configured_provider_names = generate_json_ensemble(
         instructions,
@@ -2086,15 +2038,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     injury_gaps = _apply_independent_injury_statuses(
         data, research.get("injury_statuses", [])
     )
-    sneaky_data = {"picks": data.get("sneaky_props", [])}
-    sneaky_status_gaps = _apply_independent_injury_statuses(
-        sneaky_data, research.get("injury_statuses", [])
-    )
-    data["sneaky_props"] = sneaky_data.get("picks", [])
     prop_gaps = _filter_player_props_by_usage(data, player_usage)
-    sneaky_usage_data = {"picks": data.get("sneaky_props", [])}
-    sneaky_usage_gaps = _filter_player_props_by_usage(sneaky_usage_data, player_usage)
-    data["sneaky_props"] = sneaky_usage_data.get("picks", [])
     td_gaps = _filter_td_scorers_by_usage(data, player_usage)
     news_evidence_text = "\n".join(
         line for line in str(research.get("research_text", "")).splitlines()
@@ -2105,15 +2049,13 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         team_names, player_usage=player_usage, news_evidence_text=news_evidence_text
     )
     market_gaps = _separate_unverified_player_props(data, research)
-    moved_sneaky_games = _move_sneaky_game_picks(data)
     game_market_gaps = _filter_game_level_picks(data, game, research, team_names)
+    game_market_gaps.extend(_filter_free_tier_game_picks(data))
     contradiction_gaps = _remove_contradictory_period_game_picks(data, team_names)
     quality_gaps = (
-        injury_gaps + sneaky_status_gaps + prop_gaps + sneaky_usage_gaps
-        + td_gaps + impact_gaps + market_gaps + game_market_gaps + contradiction_gaps
+        injury_gaps + prop_gaps + td_gaps + impact_gaps
+        + market_gaps + game_market_gaps + contradiction_gaps
     )
-    if moved_sneaky_games:
-        quality_gaps.append("Moved 1Q/1H game-line ideas from Sneaky Props into the game-level bets section.")
     if quality_gaps:
         existing_gaps = data.setdefault("data_gaps", [])
         existing_gaps.extend(quality_gaps[:max(0, 6 - len(existing_gaps))])
@@ -2125,19 +2067,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data.setdefault("data_gaps", []).append(
             "Overlapping same-team moneyline/spread recommendations were deduplicated; only the higher-confidence option was retained."
         )
-    top_market_keys = {
-        (_normalize_name(str(item.get("player_or_team") or "")),
-         _normalize_name(str(item.get("bet_description") or "")))
-        for item in data.get("picks", [])
-    }
-    data["sneaky_props"] = [
-        item for item in data.get("sneaky_props", [])
-        if (_normalize_name(str(item.get("player_or_team") or "")),
-            _normalize_name(str(item.get("bet_description") or ""))) not in top_market_keys
-    ]
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 14
+    data["analysis_version"] = 15
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
@@ -2153,4 +2085,6 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data["research_truncated_for_prompt"] = research_truncated
     data["research_compacted_for_prompt"] = research_compacted
     data["research_prompt_characters"] = prompt_research_characters
+    data.pop("sneaky_props", None)
+    data.pop("underdog_analysis", None)
     return data

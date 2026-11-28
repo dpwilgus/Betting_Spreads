@@ -50,28 +50,42 @@ class ProviderFallbackTests(unittest.TestCase):
             )._configured_providers()]
         self.assertEqual(configured, ["groq", "gemini", "nvidia"])
 
-    def test_ensemble_calls_every_configured_provider_after_success(self):
+    def test_default_uses_one_successful_provider_and_keeps_fallback_available(self):
         gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
         nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
         with patch(
             "ai_providers.ensure_configured",
             return_value=[(gemini, "key-one"), (nvidia, "key-two")],
         ), patch(
-            "ai_providers._SKIP_PROVIDER_FOR_RUN", set()
-        ), patch(
-            "ai_providers._call_provider",
-            side_effect=[
-                {"candidates": [{"content": {"parts": [{"text": '{"summary":"Gemini"}'}]}}]},
-                {"choices": [{"message": {"content": '{"summary":"NVIDIA"}'}}]},
-            ],
-        ) as call:
+            "ai_providers.generate_json",
+            return_value=({"summary": "Gemini"}, "gemini"),
+        ) as generate, patch.dict("os.environ", {"BETTING_AI_ENSEMBLE": ""}):
             results, failures, configured = generate_json_ensemble("system", "user")
+        self.assertEqual(configured, ["gemini", "nvidia"])
+        self.assertEqual(results, [({"summary": "Gemini"}, "gemini")])
+        self.assertEqual(failures, [])
+        generate.assert_called_once()
+        self.assertNotIn("provider_filter", generate.call_args.kwargs)
 
+    def test_opt_in_ensemble_queries_each_configured_provider(self):
+        gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        with patch(
+            "ai_providers.ensure_configured",
+            return_value=[(gemini, "key-one"), (nvidia, "key-two")],
+        ), patch(
+            "ai_providers.generate_json",
+            side_effect=[({"summary": "Gemini"}, "gemini"), ({"summary": "NVIDIA"}, "nvidia")],
+        ) as generate, patch.dict("os.environ", {"BETTING_AI_ENSEMBLE": "1"}):
+            results, failures, configured = generate_json_ensemble("system", "user")
         self.assertEqual(configured, ["gemini", "nvidia"])
         self.assertEqual([name for _result, name in results], ["gemini", "nvidia"])
-        self.assertEqual(len(results), 2)
         self.assertEqual(failures, [])
-        self.assertEqual(call.call_count, 2)
+        self.assertEqual(generate.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["provider_filter"] for call in generate.call_args_list],
+            ["gemini", "nvidia"],
+        )
 
     def test_provider_skip_list_resets_for_new_run(self):
         skipped = {"gemini", "groq"}
@@ -323,13 +337,14 @@ class ProviderFallbackTests(unittest.TestCase):
     def test_analysis_schema_validation(self):
         _validate_analysis(valid_analysis())
 
-    def test_analysis_allows_more_than_five_recommendations(self):
+    def test_analysis_rejects_more_than_five_recommendations(self):
         data = valid_analysis()
         data["picks"].extend(
             dict(data["picks"][0], rank=rank)
             for rank in range(6, 9)
         )
-        _validate_analysis(data)
+        with self.assertRaisesRegex(RuntimeError, "at most five"):
+            _validate_analysis(data)
 
     def test_analysis_allows_fewer_evidence_supported_recommendations(self):
         data = valid_analysis()
@@ -583,7 +598,7 @@ class ProviderFallbackTests(unittest.TestCase):
         system_prompt, base_user_prompt = generate.call_args.args[:2]
         prompt_factory = generate.call_args.kwargs["prompt_factory"]
         system_prompt, user_prompt = prompt_factory("gemini")
-        self.assertIn("exactly five ranked bets", system_prompt)
+        self.assertIn("exactly five ranked betting opportunities", system_prompt)
         self.assertIn("The primary objective is to identify the strongest VERIFIED PLAYER PROPS", user_prompt)
         self.assertIn("Model-only leans remain separate", user_prompt)
         self.assertIn("CURRENT INJURY EVIDENCE", user_prompt)
@@ -592,11 +607,11 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertIn("Analyze this upcoming NFL matchup", base_user_prompt)
         self.assertIn("statistical_rationale", user_prompt)
         self.assertIn("touchdown_scorers", user_prompt)
-        self.assertIn("underdog_analysis", user_prompt)
-        self.assertIn('"underdog":"Los Angeles Chargers"', user_prompt)
-        self.assertIn('"spread":"+4.5"', user_prompt)
-        self.assertIn('"cover_probability":NUMBER', user_prompt)
-        self.assertIn("Never default to the favorite", user_prompt)
+        self.assertIn("exactly three touchdown_scorers", user_prompt)
+        self.assertIn("full-game game-level recommendation", user_prompt)
+        self.assertIn("Never recommend first-half, first-quarter", user_prompt)
+        self.assertNotIn("underdog_analysis", user_prompt)
+        self.assertNotIn("sneaky_props", user_prompt)
         self.assertIn("elite defensive absence", user_prompt)
         self.assertIn("summary <= 90 words", user_prompt)
         self.assertIn("statistical_rationale <= 24 words", user_prompt)

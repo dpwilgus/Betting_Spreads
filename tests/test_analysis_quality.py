@@ -280,9 +280,7 @@ class AnalysisQualityTests(unittest.TestCase):
 
     def test_analysis_schema_does_not_require_underdog_section(self):
         self.assertNotIn("underdog_analysis", ANALYSIS_SCHEMA["required"])
-        self.assertEqual(
-            ANALYSIS_SCHEMA["properties"]["underdog_analysis"]["minItems"], 0
-        )
+        self.assertNotIn("underdog_analysis", ANALYSIS_SCHEMA["properties"])
 
     def test_underdog_format_instruction_handles_missing_spread(self):
         instruction = _underdog_format_instruction(None, None)
