@@ -291,7 +291,7 @@ def analyze_game(
             "\n\nSHARED WEEKLY RESEARCH TASK: In the weekly_research output object, research "
             "the current-season outright win and against-the-spread cover record of NFL underdogs "
             "across completed games before this full upcoming slate. Report wins, losses, pushes, "
-            "the exact denominators, percentages, as-of date, and direct source URLs. Define how "
+            "the exact denominators and percentages (exclude ties from outright win-rate denominators and spread pushes from cover-rate denominators), as-of date, and direct source URLs. Define how "
             "underdogs and spread pushes are counted. Compare the full upcoming slate with that "
             "historical baseline in concise slate_observations. The scope is the entire supplied "
             "weekly_slate, not only games selected for export. If a reliable source or denominator "
