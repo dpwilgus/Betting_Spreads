@@ -12,7 +12,7 @@ import sys
 import traceback
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -502,6 +502,108 @@ def _load_cached_analysis(game: dict) -> dict:
     return analysis
 
 
+
+WEEKLY_RESEARCH_CACHE_VERSION = 1
+WEEKLY_RESEARCH_TTL_HOURS = 36
+
+
+def _weekly_research_cache_path(season: object, week: object, weekly_slate: list[dict]) -> Path:
+    """Key shared research to the season/week and full slate identity, not selected games."""
+    games = sorted(
+        (
+            str(game.get("Away Team", "")),
+            str(game.get("Home Team", "")),
+            str(game.get("event_start_utc", "")),
+        )
+        for game in weekly_slate
+    )
+    identity = json.dumps(
+        {"season": str(season), "week": str(week), "games": games},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return application_directory() / "weekly_research_cache" / f"{digest}.json"
+
+
+def _weekly_research_is_usable(research: object, season: object, week: object) -> bool:
+    """Reject incomplete, unprovenanced, or internally inconsistent shared evidence."""
+    if not isinstance(research, dict) or research.get("verified") is not True:
+        return False
+    if str(research.get("season")) != str(season) or str(research.get("week")) != str(week):
+        return False
+    if not str(research.get("as_of", "")).strip() or not str(research.get("slate_observations", "")).strip():
+        return False
+    urls = research.get("source_urls")
+    if not isinstance(urls, list) or not any(str(url).startswith(("https://", "http://")) for url in urls):
+        return False
+    outcomes = research.get("underdog_outcomes")
+    if not isinstance(outcomes, dict):
+        return False
+    keys = (
+        "games_with_decided_underdog_result", "underdog_wins", "underdog_losses",
+        "underdog_pushes", "games_with_decided_spread", "underdog_covers",
+        "underdog_fails_to_cover", "spread_pushes",
+    )
+    values = [outcomes.get(key) for key in keys]
+    if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in values):
+        return False
+    outright_games, wins, losses, pushes, spread_games, covers, misses, spread_pushes = values
+    if outright_games <= 0 or spread_games <= 0:
+        return False
+    if wins + losses + pushes != outright_games or covers + misses + spread_pushes != spread_games:
+        return False
+    for key in ("outright_win_rate", "cover_rate"):
+        value = outcomes.get(key)
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 <= value <= 100:
+            return False
+    if abs(outcomes["outright_win_rate"] - (wins / outright_games * 100)) > 1.1:
+        return False
+    if abs(outcomes["cover_rate"] - (covers / spread_games * 100)) > 1.1:
+        return False
+    return True
+
+
+def _load_weekly_research(season: object, week: object, weekly_slate: list[dict]) -> dict | None:
+    path = _weekly_research_cache_path(season, week, weekly_slate)
+    if not path.is_file():
+        return None
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        if cached.get("cache_version") != WEEKLY_RESEARCH_CACHE_VERSION:
+            return None
+        generated_at = datetime.fromisoformat(cached["generated_at"])
+        if generated_at.tzinfo is None:
+            return None
+        if datetime.now(generated_at.tzinfo) - generated_at > timedelta(hours=WEEKLY_RESEARCH_TTL_HOURS):
+            return None
+        research = cached.get("weekly_research")
+        if not _weekly_research_is_usable(research, season, week):
+            return None
+        return research
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _save_weekly_research(season: object, week: object, weekly_slate: list[dict], research: dict) -> bool:
+    if not _weekly_research_is_usable(research, season, week):
+        return False
+    path = _weekly_research_cache_path(season, week, weekly_slate)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "cache_version": WEEKLY_RESEARCH_CACHE_VERSION,
+            "generated_at": datetime.now(ET).isoformat(),
+            "season": season,
+            "week": week,
+            "weekly_research": research,
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
 def main() -> int:
     log_path = application_directory() / "Betting_Spreads.log"
     try:
@@ -515,10 +617,12 @@ def main() -> int:
         refresh_incomplete = args.refresh_incomplete
         data = fetch_scoreboard()
         games, season, week = extract_games(data)
-        weekly_slate = [{key: game.get(key) for key in ("Away Team", "Home Team", "Betting Line", "Game Status")} for game in games]
+        weekly_slate = [{key: game.get(key) for key in ("Away Team", "Home Team", "Betting Line", "Game Status", "event_start_utc")} for game in games]
         games = [game for game in games if not game_is_no_longer_pregame(game)]
         for game in games:
             game["weekly_slate"] = weekly_slate
+        weekly_research = None if reuse_cache else _load_weekly_research(season, week, weekly_slate)
+        weekly_research_attempted = weekly_research is not None
         if not games:
             raise RuntimeError("No upcoming games are available.")
         if not args.no_gui:
@@ -564,10 +668,30 @@ def main() -> int:
                         if is_complete:
                             analysis = _load_cached_analysis(game)
                         else:
-                            analysis = analyze_game(game, api_key)
+                            collect_weekly_research = weekly_research is None and not weekly_research_attempted
+                            if collect_weekly_research:
+                                weekly_research_attempted = True
+                            analysis = analyze_game(
+                                game, api_key, weekly_research=weekly_research,
+                                collect_weekly_research=collect_weekly_research,
+                            )
+                            if collect_weekly_research:
+                                candidate_research = analysis.get("weekly_research")
+                                if _save_weekly_research(season, week, weekly_slate, candidate_research):
+                                    weekly_research = candidate_research
                             _save_cached_analysis(game, analysis)
                     else:
-                        analysis = analyze_game(game, api_key)
+                        collect_weekly_research = weekly_research is None and not weekly_research_attempted
+                        if collect_weekly_research:
+                            weekly_research_attempted = True
+                        analysis = analyze_game(
+                            game, api_key, weekly_research=weekly_research,
+                            collect_weekly_research=collect_weekly_research,
+                        )
+                        if collect_weekly_research:
+                            candidate_research = analysis.get("weekly_research")
+                            if _save_weekly_research(season, week, weekly_slate, candidate_research):
+                                weekly_research = candidate_research
                         _save_cached_analysis(game, analysis)
                     analyses.append(analysis)
                 except Exception as exc:
