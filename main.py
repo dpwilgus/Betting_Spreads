@@ -526,7 +526,10 @@ def _weekly_research_cache_path(season: object, week: object, weekly_slate: list
     return application_directory() / "weekly_research_cache" / f"{digest}.json"
 
 
-def _weekly_research_is_usable(research: object, season: object, week: object) -> bool:
+def _weekly_research_is_usable(
+    research: object, season: object, week: object,
+    response_sources: list[dict] | None = None,
+) -> bool:
     """Reject incomplete, unprovenanced, or internally inconsistent shared evidence."""
     if not isinstance(research, dict) or research.get("verified") is not True:
         return False
@@ -535,8 +538,12 @@ def _weekly_research_is_usable(research: object, season: object, week: object) -
     if not str(research.get("as_of", "")).strip() or not str(research.get("slate_observations", "")).strip():
         return False
     urls = research.get("source_urls")
-    if not isinstance(urls, list) or not any(str(url).startswith(("https://", "http://")) for url in urls):
+    if not isinstance(urls, list) or not urls or not all(str(url).startswith(("https://", "http://")) for url in urls):
         return False
+    if response_sources is not None:
+        cited_urls = {str(source.get("url")) for source in response_sources if isinstance(source, dict)}
+        if not set(urls).issubset(cited_urls):
+            return False
     outcomes = research.get("underdog_outcomes")
     if not isinstance(outcomes, dict):
         return False
@@ -575,7 +582,8 @@ def _load_weekly_research(season: object, week: object, weekly_slate: list[dict]
         generated_at = datetime.fromisoformat(cached["generated_at"])
         if generated_at.tzinfo is None:
             return None
-        if datetime.now(generated_at.tzinfo) - generated_at > timedelta(hours=WEEKLY_RESEARCH_TTL_HOURS):
+        age = datetime.now(generated_at.tzinfo) - generated_at
+        if age < timedelta(0) or age > timedelta(hours=WEEKLY_RESEARCH_TTL_HOURS):
             return None
         research = cached.get("weekly_research")
         if not _weekly_research_is_usable(research, season, week):
@@ -585,8 +593,11 @@ def _load_weekly_research(season: object, week: object, weekly_slate: list[dict]
         return None
 
 
-def _save_weekly_research(season: object, week: object, weekly_slate: list[dict], research: dict) -> bool:
-    if not _weekly_research_is_usable(research, season, week):
+def _save_weekly_research(
+    season: object, week: object, weekly_slate: list[dict], research: dict,
+    response_sources: list[dict] | None = None,
+) -> bool:
+    if not _weekly_research_is_usable(research, season, week, response_sources):
         return False
     path = _weekly_research_cache_path(season, week, weekly_slate)
     try:
@@ -677,7 +688,7 @@ def main() -> int:
                             )
                             if collect_weekly_research:
                                 candidate_research = analysis.get("weekly_research")
-                                if _save_weekly_research(season, week, weekly_slate, candidate_research):
+                                if _save_weekly_research(season, week, weekly_slate, candidate_research, analysis.get("sources", [])):
                                     weekly_research = candidate_research
                             _save_cached_analysis(game, analysis)
                     else:
