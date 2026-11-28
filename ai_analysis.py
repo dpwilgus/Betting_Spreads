@@ -129,6 +129,59 @@ ANALYSIS_SCHEMA["properties"]["injury_news_impact"] = {
 }
 ANALYSIS_SCHEMA["required"].append("injury_news_impact")
 
+
+WEEKLY_RESEARCH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "verified": {"type": "boolean"},
+        "season": {"type": "integer"},
+        "week": {"type": "integer"},
+        "as_of": {"type": "string"},
+        "underdog_outcomes": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "games_with_decided_underdog_result": {"type": "integer"},
+                "underdog_wins": {"type": "integer"},
+                "underdog_losses": {"type": "integer"},
+                "underdog_pushes": {"type": "integer"},
+                "outright_win_rate": {"type": "number"},
+                "games_with_decided_spread": {"type": "integer"},
+                "underdog_covers": {"type": "integer"},
+                "underdog_fails_to_cover": {"type": "integer"},
+                "spread_pushes": {"type": "integer"},
+                "cover_rate": {"type": "number"},
+                "counting_method": {"type": "string"}
+            },
+            "required": [
+                "games_with_decided_underdog_result", "underdog_wins",
+                "underdog_losses", "underdog_pushes", "outright_win_rate",
+                "games_with_decided_spread", "underdog_covers",
+                "underdog_fails_to_cover", "spread_pushes", "cover_rate",
+                "counting_method"
+            ]
+        },
+        "slate_observations": {"type": "string"},
+        "source_urls": {"type": "array", "items": {"type": "string"}},
+        "data_gaps": {"type": "array", "items": {"type": "string"}}
+    },
+    "required": [
+        "verified", "season", "week", "as_of", "underdog_outcomes",
+        "slate_observations", "source_urls", "data_gaps"
+    ]
+}
+
+
+def _analysis_schema(collect_weekly_research: bool) -> dict[str, Any]:
+    """Return the standard schema, optionally requiring the one-time slate bundle."""
+    schema = json.loads(json.dumps(ANALYSIS_SCHEMA))
+    if collect_weekly_research:
+        schema["properties"]["weekly_research"] = WEEKLY_RESEARCH_SCHEMA
+        schema["required"].append("weekly_research")
+    return schema
+
+
 def _extract_output_text(response: dict[str, Any]) -> str:
     chunks = []
     for item in response.get("output", []):
@@ -170,7 +223,12 @@ def _safe_usage_print(usage: dict[str, Any]) -> None:
         pass
 
 
-def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
+def analyze_game(
+    game: dict[str, Any],
+    api_key: str,
+    weekly_research: dict[str, Any] | None = None,
+    collect_weekly_research: bool = False,
+) -> dict[str, Any]:
     instructions = (
         _resource_path("agents/NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
         + "\n\nQUALITY REVIEW CHECKLIST\n"
@@ -193,7 +251,7 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         "Do not assume an unverified market line is available. "
         "Additionally return one to three distinct sneaky player props based on usage, role changes, or matchup evidence, exactly four game-level entries in this order "
         "(full-game spread, first-half spread, full-game total, first-half total), and one conditional underdog upset candidate (not necessarily a recommended wager). "
-        "For each game-level entry give a directional analytical lean, even at low confidence. Research home/away splits, opponent-adjusted scoring, first-half scoring and margin, and ATS records with sample sizes. If a market is unavailable, mark market_line Not verified and distinguish the model threshold from a sportsbook quote. Prefer publicly verifiable DraftKings lines, including ESPN attribution where explicit; use Bovada as backup and identify the book in market_line. Never invent a line or statistic. For upset watch distinguish outright win from spread cover, research current-season weekly underdog win and cover rates with denominators and compare the matchup with the full weekly slate supplied below. Clearly label speculative candidates and missing evidence; avoid duplicates across sections."
+        "For each game-level entry give a directional analytical lean, even at low confidence. Research home/away splits, opponent-adjusted scoring, first-half scoring and margin, and ATS records with sample sizes. If a market is unavailable, mark market_line Not verified and distinguish the model threshold from a sportsbook quote. Prefer publicly verifiable DraftKings lines, including ESPN attribution where explicit; use Bovada as backup and identify the book in market_line. Never invent a line or statistic. For upset watch distinguish outright win from spread cover, research current-season weekly underdog win and cover rates with denominators and compare the matchup with shared weekly evidence supplied below when available; otherwise research current-season weekly underdog win and cover rates with denominators and compare the matchup with the full weekly slate supplied below. Clearly label speculative candidates and missing evidence; avoid duplicates across sections."
     )
     user_input += (
         "\nMandatory sneaky touchdown market: at least one of the one to three sneaky props "
@@ -219,12 +277,32 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         "Provide direct source URLs and report dates; never invent news or fill the section with minor injuries."
     )
     user_input += "\nFull weekly schedule (context only): " + json.dumps(game.get("weekly_slate", []))
+    if weekly_research:
+        user_input += (
+            "\n\nSHARED WEEKLY RESEARCH (already researched for this full slate): "
+            + json.dumps(weekly_research, ensure_ascii=False)
+            + "\nUse these verified counts, rates, denominators, as-of date, and source URLs "
+              "for slate-wide underdog context. Do not repeat broad weekly underdog research. "
+              "Continue matchup-specific evaluation and independently flag any direct conflict "
+              "or materially newer evidence. Do not treat this bundle as a sportsbook market line."
+        )
+    elif collect_weekly_research:
+        user_input += (
+            "\n\nSHARED WEEKLY RESEARCH TASK: In the weekly_research output object, research "
+            "the current-season outright win and against-the-spread cover record of NFL underdogs "
+            "across completed games before this full upcoming slate. Report wins, losses, pushes, "
+            "the exact denominators, percentages, as-of date, and direct source URLs. Define how "
+            "underdogs and spread pushes are counted. Compare the full upcoming slate with that "
+            "historical baseline in concise slate_observations. The scope is the entire supplied "
+            "weekly_slate, not only games selected for export. If a reliable source or denominator "
+            "cannot be verified, set verified=false, disclose the gap, and do not invent values."
+        )
     payload = {
         "model": os.environ.get("BETTING_OPENAI_MODEL", MODEL), "reasoning": {"effort": "low"},
         "tools": [{"type": "web_search"}], "tool_choice": "auto",
         "include": ["web_search_call.action.sources"],
         "text": {"format": {"type": "json_schema", "name": "nfl_matchup_analysis",
-                            "strict": True, "schema": ANALYSIS_SCHEMA}},
+                            strict": True, "schema": _analysis_schema(collect_weekly_research)}},
         "input": [{"role": "system", "content": instructions},
                   {"role": "user", "content": user_input}]
     }
