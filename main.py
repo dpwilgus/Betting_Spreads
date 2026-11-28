@@ -283,7 +283,6 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     )
     td_start = next_pick_row + 1
     sheet.cell(td_start, 1, "ANYTIME TOUCHDOWN SCORERS")
-    sheet.cell(td_start, 1, "ANYTIME TOUCHDOWN SCORERS")
     sheet.cell(td_start, 1).font = white_bold
     sheet.cell(td_start, 1).fill = navy
     sheet.merge_cells(start_row=td_start, start_column=1, end_row=td_start, end_column=10)
@@ -315,7 +314,6 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         sheet.row_dimensions[row_num].height = 65
 
     injury_start = td_start + max(len(scorers), 1) + 4
-    impacts = analysis.get("injury_impact", [])
     impacts = analysis.get("injury_impact", [])
     sheet.cell(injury_start, 1, "INJURY / NEWS IMPACT ANALYSIS")
     sheet.cell(injury_start, 1).font = white_bold

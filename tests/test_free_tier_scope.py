@@ -12,6 +12,8 @@ class FreeTierScopeTests(unittest.TestCase):
         self.assertEqual(properties["picks"]["maxItems"], 5)
         self.assertEqual(properties["touchdown_scorers"]["minItems"], 3)
         self.assertEqual(properties["touchdown_scorers"]["maxItems"], 3)
+        self.assertEqual(properties["injury_impact"]["maxItems"], 5)
+        self.assertEqual(properties["data_gaps"]["maxItems"], 4)
 
     def test_only_one_full_game_recommendation_survives(self):
         data = {"picks": [

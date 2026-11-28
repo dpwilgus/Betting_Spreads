@@ -189,8 +189,8 @@ def ensure_configured() -> list[tuple[Provider, str]]:
 
 def _configured_providers() -> list[tuple[Provider, str]]:
     configured = []
-    # AI_PROVIDER_ORDER changes preference only; it must not silently disable
-    # other configured free providers from the multi-model analysis.
+    # AI_PROVIDER_ORDER changes fallback preference; other configured providers
+    # remain available if an earlier provider fails or returns invalid output.
     preferred = [
         part.strip().lower()
         for part in os.environ.get("AI_PROVIDER_ORDER", "").split(",")

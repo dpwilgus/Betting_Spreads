@@ -207,7 +207,7 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
             },
         },
         "injury_impact": {
-            "type": "array", "maxItems": 12,
+            "type": "array", "maxItems": 5,
             "items": {
                 "type": "object",
                 "additionalProperties": False,
@@ -236,7 +236,7 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
                 ],
             },
         },
-        "data_gaps": {"type": "array", "maxItems": 6, "items": {"type": "string"}},
+        "data_gaps": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
     },
     "required": [
         "summary", "game_script", "picks", "touchdown_scorers",
@@ -2028,7 +2028,11 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         provider_results, research.get("verified_player_prop_markets", [])
     )
     used_provider_names = [name for _result, name in provider_results]
-    provider_name = "ensemble: " + " + ".join(used_provider_names)
+    provider_name = (
+        used_provider_names[0]
+        if len(used_provider_names) == 1
+        else "ensemble: " + " + ".join(used_provider_names)
+    )
     used_prompt_metadata = [
         prompt_metadata[name] for name in used_provider_names if name in prompt_metadata
     ]
@@ -2058,7 +2062,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     )
     if quality_gaps:
         existing_gaps = data.setdefault("data_gaps", [])
-        existing_gaps.extend(quality_gaps[:max(0, 6 - len(existing_gaps))])
+        existing_gaps.extend(quality_gaps[:max(0, 4 - len(existing_gaps))])
     picks, removed_correlated = _deduplicate_correlated_game_picks(
         data.get("picks", []), team_names
     )
@@ -2081,7 +2085,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data["ai_providers_configured"] = configured_provider_names
     data["ai_provider_failures"] = provider_failures
     data["ai_provider_consensus"] = len(used_provider_names)
-    data["research_mode"] = "independent_espn_plus_multi_model_ai"
+    data["research_mode"] = "independent_espn_plus_ai"
     data["research_truncated_for_prompt"] = research_truncated
     data["research_compacted_for_prompt"] = research_compacted
     data["research_prompt_characters"] = prompt_research_characters
