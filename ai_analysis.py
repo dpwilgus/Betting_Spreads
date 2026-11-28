@@ -1,6 +1,6 @@
 """OpenAI-powered NFL matchup research and betting analysis."""
 from __future__ import annotations
-import json, os, ssl, sys, time, urllib.error, urllib.request
+import json, os, ssl, sys, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -292,9 +292,5 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         "response_id": usage_record["response_id"],
     }
     _safe_usage_print(analysis["api_usage"])
-    _record_api_usage({
-        **usage_record,
-        "event": "analysis_validated",
-    })
     analysis["sources"] = sources
     return analysis
