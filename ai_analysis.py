@@ -1,6 +1,7 @@
 """OpenAI-powered NFL matchup research and betting analysis."""
 from __future__ import annotations
-import json, os, ssl, urllib.error, urllib.request
+import json, os, ssl, sys, time, urllib.error, urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 import certifi, keyring
@@ -141,6 +142,33 @@ def _extract_output_text(response: dict[str, Any]) -> str:
         raise RuntimeError("OpenAI returned no structured analysis text.")
     return "".join(chunks)
 
+def _usage_log_path() -> Path:
+    """Return a writable per-user usage ledger path, outside the app bundle."""
+    return Path.home() / ".betting_spreads" / "api_usage.jsonl"
+
+
+def _record_api_usage(record: dict[str, Any]) -> None:
+    """Best-effort append-only usage ledger; telemetry must never fail analysis."""
+    try:
+        path = _usage_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, ensure_ascii=False) + "\\n")
+    except OSError:
+        # Usage telemetry is diagnostic and must not discard valid analysis.
+        pass
+
+
+def _safe_usage_print(usage: dict[str, Any]) -> None:
+    """Print diagnostics without allowing a closed terminal pipe to break a run."""
+    if sys.stdout is None:
+        return
+    try:
+        print("OpenAI usage:", json.dumps(usage), flush=True)
+    except (BrokenPipeError, OSError, ValueError):
+        pass
+
+
 def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
     instructions = (
         _resource_path("agents/NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
@@ -219,6 +247,22 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         raise RuntimeError(f"OpenAI API error ({exc.code}): {body[:1200]}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError(f"Could not connect to OpenAI: {exc}") from exc
+    usage = result.get("usage", {}) or {}
+    output_items = result.get("output", [])
+    usage_record = {
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "response_id": result.get("id"),
+        "model": result.get("model", payload["model"]),
+        "response_status": result.get("status"),
+        "input_tokens": usage.get("input_tokens"),
+        "output_tokens": usage.get("output_tokens"),
+        "total_tokens": usage.get("total_tokens"),
+        "input_tokens_details": usage.get("input_tokens_details", {}),
+        "output_tokens_details": usage.get("output_tokens_details", {}),
+        "web_search_call_items": sum(item.get("type") == "web_search_call" for item in output_items),
+        "event": "response_received",
+    }
+    _record_api_usage(usage_record)
     analysis = json.loads(_extract_output_text(result))
     sources = []
     for item in result.get("output", []):
@@ -241,9 +285,16 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         confidence = int(scorer.get("confidence", 0))
         if not 0 <= probability <= 100 or not 1 <= confidence <= 10:
             raise RuntimeError("The AI returned an invalid touchdown probability or confidence score.")
-    analysis["api_usage"] = {"model": result.get("model", payload["model"]),
-                             "tokens": result.get("usage", {}),
-                             "web_search_calls": sum(item.get("type") == "web_search_call" for item in result.get("output", []))}
-    print("OpenAI usage:", json.dumps(analysis["api_usage"]), flush=True) if __import__("sys").stdout is not None else None
+    analysis["api_usage"] = {
+        "model": usage_record["model"],
+        "tokens": usage,
+        "web_search_call_items": usage_record["web_search_call_items"],
+        "response_id": usage_record["response_id"],
+    }
+    _safe_usage_print(analysis["api_usage"])
+    _record_api_usage({
+        **usage_record,
+        "event": "analysis_validated",
+    })
     analysis["sources"] = sources
     return analysis
