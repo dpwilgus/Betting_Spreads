@@ -1,6 +1,6 @@
 """OpenAI-powered NFL matchup research and betting analysis."""
 from __future__ import annotations
-import json, os, ssl, sys, urllib.error, urllib.request
+import json, os, ssl, sys, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -234,10 +234,19 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
                  "User-Agent": "Betting-Spreads/2.0"}, method="POST"
     )
     context = ssl.create_default_context(cafile=certifi.where())
+    request_started = time.monotonic()
     try:
         with urllib.request.urlopen(request, timeout=240, context=context) as response:
             result = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        _record_api_usage({
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "model": payload["model"],
+            "event": "http_error",
+            "http_status": exc.code,
+            "latency_seconds": round(time.monotonic() - request_started, 3),
+            "charge_status": "unknown",
+        })
         body = exc.read().decode("utf-8", errors="replace")
         if exc.code == 401:
             raise RuntimeError(
@@ -247,6 +256,14 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
             ) from exc
         raise RuntimeError(f"OpenAI API error ({exc.code}): {body[:1200]}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
+        _record_api_usage({
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "model": payload["model"],
+            "event": "transport_error",
+            "error_type": type(exc).__name__,
+            "latency_seconds": round(time.monotonic() - request_started, 3),
+            "charge_status": "unknown",
+        })
         raise RuntimeError(f"Could not connect to OpenAI: {exc}") from exc
     usage = result.get("usage", {}) or {}
     output_items = result.get("output", [])
@@ -255,6 +272,8 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         "response_id": result.get("id"),
         "model": result.get("model", payload["model"]),
         "response_status": result.get("status"),
+        "latency_seconds": round(time.monotonic() - request_started, 3),
+        "charge_status": "usage_reported",
         "input_tokens": usage.get("input_tokens"),
         "output_tokens": usage.get("output_tokens"),
         "total_tokens": usage.get("total_tokens"),
