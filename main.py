@@ -701,7 +701,7 @@ def main() -> int:
                         )
                         if collect_weekly_research:
                             candidate_research = analysis.get("weekly_research")
-                            if _save_weekly_research(season, week, weekly_slate, candidate_research):
+                            if _save_weekly_research(season, week, weekly_slate, candidate_research, analysis.get("sources", [])):
                                 weekly_research = candidate_research
                         _save_cached_analysis(game, analysis)
                     analyses.append(analysis)
