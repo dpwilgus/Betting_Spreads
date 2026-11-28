@@ -65,10 +65,10 @@ def main() -> int:
         print("No API response usage has been recorded yet.")
         return 0
     for model, values in summary["models"].items():
-        print(f"\\nModel: {model}")
+        print(f"\nModel: {model}")
         for key, value in values.items():
             print(f"  {key.replace('_', ' ')}: {value}")
-    print("\\nNote: web_search_call_items are response telemetry, not a billable search count.")
+    print("\nNote: web_search_call_items are response telemetry, not a billable search count.")
     print("Token totals are usage data, not a dollar-cost estimate.")
     return 0
 
