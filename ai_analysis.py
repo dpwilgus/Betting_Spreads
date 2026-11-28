@@ -302,7 +302,7 @@ def analyze_game(
         "tools": [{"type": "web_search"}], "tool_choice": "auto",
         "include": ["web_search_call.action.sources"],
         "text": {"format": {"type": "json_schema", "name": "nfl_matchup_analysis",
-                            strict": True, "schema": _analysis_schema(collect_weekly_research)}},
+                            "strict": True, "schema": _analysis_schema(collect_weekly_research)}},
         "input": [{"role": "system", "content": instructions},
                   {"role": "user", "content": user_input}]
     }
