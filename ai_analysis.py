@@ -280,6 +280,11 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         "input_tokens_details": usage.get("input_tokens_details", {}),
         "output_tokens_details": usage.get("output_tokens_details", {}),
         "web_search_call_items": sum(item.get("type") == "web_search_call" for item in output_items),
+        "web_search_action_types": [
+            item.get("action", {}).get("type", "unknown")
+            for item in output_items if item.get("type") == "web_search_call"
+        ],
+        "elapsed_seconds": round(time.monotonic() - request_started, 3),
         "event": "response_received",
     }
     _record_api_usage(usage_record)
