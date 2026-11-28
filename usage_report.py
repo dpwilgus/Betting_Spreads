@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -45,10 +45,29 @@ def summarize(records: list[dict]) -> dict:
             (record.get("output_tokens_details") or {}).get("reasoning_tokens") or 0
         )
         row["web_search_call_items"] += int(record.get("web_search_call_items") or 0)
+    query_counts = Counter()
+    source_counts = Counter()
+    for record in responses:
+        for action in record.get("web_search_actions", []):
+            for query in action.get("queries", []):
+                normalized = " ".join(str(query).lower().split())
+                if normalized:
+                    query_counts[normalized] += 1
+            for url in action.get("source_urls", []):
+                if url:
+                    source_counts[str(url)] += 1
     return {
         "response_count": len(responses),
         "http_errors": sum(r.get("event") == "http_error" for r in records),
         "transport_errors": sum(r.get("event") == "transport_error" for r in records),
+        "search_query_count": sum(query_counts.values()),
+        "unique_search_query_count": len(query_counts),
+        "repeated_search_queries": {
+            query: count for query, count in query_counts.most_common() if count > 1
+        },
+        "repeated_source_urls": {
+            url: count for url, count in source_counts.most_common() if count > 1
+        },
         "models": dict(by_model),
     }
 
@@ -61,6 +80,15 @@ def main() -> int:
     print(f"Successful API responses recorded: {summary['response_count']}")
     print(f"HTTP errors: {summary['http_errors']}")
     print(f"Transport errors: {summary['transport_errors']}")
+    print(f"Search queries: {summary['search_query_count']} ({summary['unique_search_query_count']} unique)")
+    if summary["repeated_search_queries"]:
+        print("Repeated search queries:")
+        for query, count in summary["repeated_search_queries"].items():
+            print(f"  {count}x {query}")
+    if summary["repeated_source_urls"]:
+        print("Repeated source URLs:")
+        for url, count in summary["repeated_source_urls"].items():
+            print(f"  {count}x {url}")
     if not summary["response_count"]:
         print("No API response usage has been recorded yet.")
         return 0
