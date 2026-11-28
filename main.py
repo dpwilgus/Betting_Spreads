@@ -558,7 +558,7 @@ def _weekly_research_is_usable(
     outright_games, wins, losses, pushes, spread_games, covers, misses, spread_pushes = values
     if outright_games <= 0 or spread_games <= 0:
         return False
-    if wins + losses + pushes != outright_games or covers + misses + spread_pushes != spread_games:
+    if wins + losses != outright_games or covers + misses != spread_games:
         return False
     for key in ("outright_win_rate", "cover_rate"):
         value = outcomes.get(key)
