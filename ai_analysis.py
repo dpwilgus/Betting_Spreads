@@ -154,7 +154,7 @@ def _record_api_usage(record: dict[str, Any]) -> None:
         path = _usage_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\\n")
+            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
     except OSError:
         # Usage telemetry is diagnostic and must not discard valid analysis.
         pass
