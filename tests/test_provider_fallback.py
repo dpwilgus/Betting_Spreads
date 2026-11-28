@@ -619,7 +619,7 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertIn("Questionable TD risk_factors must start 'Questionable:'", user_prompt)
         self.assertNotIn('"additionalProperties"', user_prompt)
         self.assertLess(len(system_prompt) + len(user_prompt), 15000)
-        self.assertEqual(result["ai_provider"], "ensemble: gemini")
+        self.assertEqual(result["ai_provider"], "gemini")
         self.assertEqual(result["sources"], research["sources"])
 
     def test_provider_usage_tracks_requests_and_reported_tokens(self):

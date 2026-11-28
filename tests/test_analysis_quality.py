@@ -501,7 +501,7 @@ class AnalysisQualityTests(unittest.TestCase):
                 team_names=("New England Patriots", "Detroit Lions"),
             )
 
-    def test_validator_allows_more_than_five_total_picks(self):
+    def test_validator_rejects_more_than_five_total_picks(self):
         analysis = {
             "summary": "Test", "game_script": "Test",
             "touchdown_scorers": [], "injury_impact": [], "data_gaps": [],
@@ -512,9 +512,10 @@ class AnalysisQualityTests(unittest.TestCase):
                 "estimated_hit_probability": 55, "confidence": 6,
                 "statistical_rationale": "Recent usage supports the estimate",
                 "risk_factors": "Sample size", "data_quality": "Moderate",
-            } for rank in range(1, 8)],
+            } for rank in range(1, 7)],
         }
-        _validate_analysis(analysis)
+        with self.assertRaisesRegex(RuntimeError, "at most five"):
+            _validate_analysis(analysis)
 
     def test_independent_out_status_removes_player_prop_and_td_candidate(self):
         analysis = {

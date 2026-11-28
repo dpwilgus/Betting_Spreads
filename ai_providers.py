@@ -289,7 +289,7 @@ def _call_provider(
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": 2800},
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": 3500},
         }
         result = _request_json(url, payload, {})
     else:
@@ -304,7 +304,7 @@ def _call_provider(
         if provider.name == "nvidia":
             # NVIDIA's hosted Nemotron endpoint uses max_tokens. Its API does
             # not guarantee JSON mode, so rely on the prompt and our validator.
-            payload["max_tokens"] = int(os.environ.get("NVIDIA_MAX_TOKENS", "3500"))
+            payload["max_tokens"] = int(os.environ.get("NVIDIA_MAX_TOKENS", "5000"))
             # Nemotron 3 Ultra defaults to high-effort internal reasoning. Those
             # tokens consume the same max_tokens budget as the JSON answer. Keep
             # reasoning off by default for this structured-output workload; users
