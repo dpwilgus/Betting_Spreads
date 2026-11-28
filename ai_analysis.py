@@ -279,9 +279,24 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         "total_tokens": usage.get("total_tokens"),
         "input_tokens_details": usage.get("input_tokens_details", {}),
         "output_tokens_details": usage.get("output_tokens_details", {}),
+        "matchup": matchup,
         "web_search_call_items": sum(item.get("type") == "web_search_call" for item in output_items),
         "web_search_action_types": [
             item.get("action", {}).get("type", "unknown")
+            for item in output_items if item.get("type") == "web_search_call"
+        ],
+        "web_search_actions": [
+            {
+                "type": item.get("action", {}).get("type", "unknown"),
+                "queries": item.get("action", {}).get("queries", [])
+                    or ([item.get("action", {}).get("query")] if item.get("action", {}).get("query") else []),
+                "url": item.get("action", {}).get("url"),
+                "pattern": item.get("action", {}).get("pattern"),
+                "source_urls": [
+                    source.get("url") for source in item.get("action", {}).get("sources", [])
+                    if source.get("url")
+                ],
+            }
             for item in output_items if item.get("type") == "web_search_call"
         ],
         "elapsed_seconds": round(time.monotonic() - request_started, 3),
