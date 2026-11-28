@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 import certifi, keyring
-from tkinter import Tk, Label, Entry, Button
 
 API_URL = "https://api.openai.com/v1/responses"
 MODEL = "gpt-6-astra"
@@ -18,6 +17,8 @@ def _resource_path(relative: str) -> Path:
     return base / relative
 
 def get_api_key() -> str:
+    from tkinter import Tk, Label, Entry, Button
+
     env_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if env_key:
         return env_key
