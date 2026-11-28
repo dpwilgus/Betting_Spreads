@@ -66,6 +66,8 @@ class WeeklyResearchTests(unittest.TestCase):
 
         no_source = dict(research, source_urls=[])
         self.assertFalse(main._weekly_research_is_usable(no_source, 2026, 12))
+        uncited_source = [{"url": "https://different-source.example/"}]
+        self.assertFalse(main._weekly_research_is_usable(research, 2026, 12, uncited_source))
 
         wrong_denominator = json.loads(json.dumps(research))
         wrong_denominator["underdog_outcomes"]["underdog_wins"] = 39
@@ -81,7 +83,7 @@ class WeeklyResearchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(main, "application_directory", return_value=Path(directory)):
                 research = valid_research()
-                self.assertTrue(main._save_weekly_research(2026, 12, self.slate, research))
+                self.assertTrue(main._save_weekly_research(2026, 12, self.slate, research, [{"url": "https://example.com/underdog-records"}]))
                 loaded = main._load_weekly_research(2026, 12, self.slate)
                 self.assertEqual(loaded, research)
 
