@@ -279,6 +279,7 @@ def analyze_game(game: dict[str, Any], api_key: str) -> dict[str, Any]:
         "total_tokens": usage.get("total_tokens"),
         "input_tokens_details": usage.get("input_tokens_details", {}),
         "output_tokens_details": usage.get("output_tokens_details", {}),
+        "usage": usage,
         "matchup": matchup,
         "web_search_call_items": sum(item.get("type") == "web_search_call" for item in output_items),
         "web_search_action_types": [
