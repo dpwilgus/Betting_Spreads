@@ -32,7 +32,7 @@ class UsageReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "usage.jsonl"
             path.write_text(
-                json.dumps({"event": "response_received"}) + "\\nnot-json\\n",
+                json.dumps({"event": "response_received"}) + "\nnot-json\n",
                 encoding="utf-8",
             )
             self.assertEqual(len(load_records(path)), 1)
