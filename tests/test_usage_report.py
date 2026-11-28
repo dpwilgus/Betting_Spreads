@@ -28,6 +28,35 @@ class UsageReportTests(unittest.TestCase):
         self.assertEqual(result["models"]["model-a"]["reasoning_tokens"], 10)
         self.assertEqual(result["models"]["model-a"]["web_search_call_items"], 2)
 
+    def test_summarize_detects_repeated_searches_and_sources(self):
+        records = [
+            {
+                "event": "response_received",
+                "web_search_actions": [{
+                    "type": "search",
+                    "queries": ["NFL underdog win rate 2026"],
+                    "source_urls": ["https://example.com/nfl-underdogs"],
+                }],
+            },
+            {
+                "event": "response_received",
+                "web_search_actions": [{
+                    "type": "search",
+                    "queries": ["  nfl   underdog win rate 2026 "],
+                    "source_urls": ["https://example.com/nfl-underdogs"],
+                }],
+            },
+        ]
+        result = summarize(records)
+        self.assertEqual(result["search_query_count"], 2)
+        self.assertEqual(result["unique_search_query_count"], 1)
+        self.assertEqual(
+            result["repeated_search_queries"]["nfl underdog win rate 2026"], 2
+        )
+        self.assertEqual(
+            result["repeated_source_urls"]["https://example.com/nfl-underdogs"], 2
+        )
+
     def test_load_records_skips_malformed_lines(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "usage.jsonl"
