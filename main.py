@@ -29,6 +29,13 @@ HEADERS = {"User-Agent": "Betting-Spreads/2.0 (NFL matchup analysis exporter)"}
 ET = ZoneInfo("America/New_York")
 
 
+def _safe_print(*args, **kwargs) -> None:
+    """Best-effort console output; a closed pipe must not interrupt analysis."""
+    try:
+        print(*args, **kwargs)
+    except (BrokenPipeError, OSError, ValueError):
+        pass
+
 def application_directory() -> Path:
     """Return the folder beside the executable (or source script)."""
     if getattr(sys, "frozen", False):
@@ -535,7 +542,7 @@ def main() -> int:
                     })
                     continue
                 if sys.stdout is not None:
-                    print(f"Researching {index} of {len(games)}: {matchup}", flush=True)
+                    _safe_print(f"Researching {index} of {len(games)}: {matchup}", flush=True)
                 try:
                     if reuse_cache:
                         analysis = _load_cached_analysis(game)
@@ -591,14 +598,14 @@ def main() -> int:
             message += f"\n\n{len(failures)} matchup analyses failed. See Betting_Spreads.log."
         log_path.write_text(message + ("\n\n" + "\n".join(failures) if failures else "") + "\n", encoding="utf-8")
         if sys.stdout is not None:
-            print(message)
+            _safe_print(message)
         show_macos_alert("Betting Spreads updated", message)
         return 0
     except Exception as exc:
         details = f"Update failed: {exc}\n\n{traceback.format_exc()}"
         log_path.write_text(details, encoding="utf-8")
         if sys.stderr is not None:
-            print(details, file=sys.stderr)
+            _safe_print(details, file=sys.stderr)
         show_macos_alert("Betting Spreads — update failed", str(exc))
         return 1
 
