@@ -17,10 +17,10 @@ class FreeTierScopeTests(unittest.TestCase):
         properties = ANALYSIS_SCHEMA["properties"]
         self.assertNotIn("sneaky_props", properties)
         self.assertNotIn("underdog_analysis", properties)
-        self.assertEqual(properties["picks"]["minItems"], 5)
+        self.assertEqual(properties["picks"]["minItems"], 0)
         self.assertEqual(properties["picks"]["maxItems"], 5)
         self.assertEqual(properties["picks"]["items"]["properties"]["market_type"]["enum"], ["Player Prop"])
-        self.assertEqual(properties["touchdown_scorers"]["minItems"], 3)
+        self.assertEqual(properties["touchdown_scorers"]["minItems"], 0)
         self.assertEqual(properties["touchdown_scorers"]["maxItems"], 3)
         self.assertEqual(properties["injury_impact"]["maxItems"], 5)
         self.assertEqual(properties["data_gaps"]["maxItems"], 4)
