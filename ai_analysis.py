@@ -2068,10 +2068,77 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         )
 
     rosters = research.get("rosters")
-    validator = lambda result: _validate_analysis(
-        result, rosters=rosters, team_names=team_names,
-        require_exact_counts=True,
-    )
+    verified_quotes = research.get("verified_player_prop_markets", [])
+    verified_quotes = verified_quotes if isinstance(verified_quotes, list) else []
+
+    def prop_quote_key(quote: dict[str, Any]) -> tuple[str, str, str, str]:
+        point = quote.get("point")
+        try:
+            point_key = f"{float(point):.4f}" if point not in (None, "") else str(quote.get("line") or "")
+        except (TypeError, ValueError):
+            point_key = str(quote.get("line") or "")
+        return (
+            _normalize_name(str(quote.get("player") or "")),
+            str(quote.get("market_key") or ""),
+            str(quote.get("side") or "").casefold(),
+            point_key,
+        )
+
+    usable_prop_quotes = [
+        quote for quote in verified_quotes
+        if isinstance(quote, dict)
+        and quote.get("market_key") not in {"player_anytime_td", "player_1st_td"}
+        and quote.get("player") and quote.get("market_key")
+        and quote.get("line") not in (None, "")
+        and quote.get("price") not in (None, "")
+        and quote.get("sportsbook") and quote.get("source_url")
+        and quote.get("retrieved_at")
+    ]
+    available_prop_keys = {prop_quote_key(quote) for quote in usable_prop_quotes}
+    available_td_names = {
+        _normalize_name(str(quote.get("player") or ""))
+        for quote in verified_quotes
+        if isinstance(quote, dict)
+        and quote.get("market_key") == "player_anytime_td"
+        and str(quote.get("side") or quote.get("line") or "").strip().casefold() in {"yes", "over"}
+        and quote.get("price") not in (None, "")
+        and quote.get("sportsbook") and quote.get("source_url")
+        and quote.get("retrieved_at")
+    }
+    require_verified_prop_quotes = len(available_prop_keys) >= 5
+    require_verified_td_quotes = len(available_td_names) >= 3
+
+    def validator(result: dict[str, Any]) -> None:
+        _validate_analysis(
+            result, rosters=rosters, team_names=team_names,
+            require_exact_counts=True,
+        )
+        if require_verified_prop_quotes:
+            matched_keys = []
+            for pick in result.get("picks", []):
+                if not isinstance(pick, dict) or pick.get("market_type") != "Player Prop":
+                    raise RuntimeError("All five recommendations must be player props, not game-level bets.")
+                quote = _best_matching_quote(pick, verified_quotes)
+                if not quote:
+                    raise RuntimeError(
+                        f"Player prop {pick.get('player_or_team')} — {pick.get('bet_description')} "
+                        "does not match an exact supplied sportsbook quote."
+                    )
+                matched_keys.append(prop_quote_key(quote))
+            if len(set(matched_keys)) != 5:
+                raise RuntimeError("The five player props must be five distinct verified market selections.")
+        if require_verified_td_quotes:
+            scorer_names = [
+                _normalize_name(str(scorer.get("player") or ""))
+                for scorer in result.get("touchdown_scorers", [])
+            ]
+            if len(set(scorer_names)) != 3 or any(
+                name not in available_td_names for name in scorer_names
+            ):
+                raise RuntimeError(
+                    "All three touchdown recommendations must be distinct players with supplied "
+                    "verified anytime-TD YES quotes."
+                )
     provider_results, provider_failures, configured_provider_names = generate_json_ensemble(
         instructions,
         user_prefix,
