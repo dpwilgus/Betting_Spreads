@@ -42,6 +42,20 @@ PASS1_MARKETS = (
 # (sacks/tackles) are intentionally absent; those remain ESPN research inputs.
 PASS2_TD_MARKETS = ("player_1st_td",)
 
+# Additional full-game player markets fetched only when the primary feed does
+# not contain enough distinct verified selections for the five-pick requirement.
+SUPPLEMENTAL_PLAYER_MARKETS = (
+    "player_pass_interceptions",
+    "player_rush_tds",
+    "player_reception_tds",
+    "player_reception_longest",
+    "player_pass_longest_completion",
+    "player_rush_longest",
+    "player_pass_rush_yds",
+    "player_rush_reception_yds",
+    "player_pass_rush_reception_yds",
+)
+
 PASS2_MARKETS = (
     "player_pass_interceptions",
     "player_rush_tds",
