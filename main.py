@@ -200,7 +200,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         )
         quality_status = analysis.get("analysis_quality_status", "UNKNOWN")
         quality_label = (
-            "QUALITY DEGRADED — fewer than five evidence-qualified picks; review data gaps below"
+            "QUALITY DEGRADED — fewer than five verified player props or three verified TD props; review data gaps below"
             if quality_status == "DEGRADED" else f"Quality: {quality_status}"
         )
         sheet["A3"] = (
@@ -238,7 +238,6 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     ]
     picks = analysis.get("picks", [])
     player_props = [pick for pick in picks if pick.get("market_type") == "Player Prop"]
-    game_picks = [pick for pick in picks if pick.get("market_type") == "Game Prop"]
 
     def write_pick_section(start_row, title, items, empty_message):
         sheet.cell(start_row, 1, title)
@@ -275,36 +274,26 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         12, "VERIFIED PLAYER PROPS (SPORTSBOOK LINE REQUIRED)", player_props,
         "No verified sportsbook player-prop lines were available for this matchup."
     )
-    model_only_props = analysis.get("model_only_picks", [])
-    next_pick_row = write_pick_section(
-        next_pick_row,
-        "MODEL-ONLY PROP LEANS (NOT VERIFIED SPORTSBOOK BETS)",
-        model_only_props,
-        "No model-only player-prop leans met the evidence threshold."
-    )
-    next_pick_row = write_pick_section(
-        next_pick_row, "GAME-LEVEL BET (FULL GAME ONLY)", game_picks,
-        "No game-level bets met the evidence threshold for this matchup."
-    )
     td_start = next_pick_row + 1
     sheet.cell(td_start, 1, "ANYTIME TOUCHDOWN SCORERS")
     sheet.cell(td_start, 1).font = white_bold
     sheet.cell(td_start, 1).fill = navy
-    sheet.merge_cells(start_row=td_start, start_column=1, end_row=td_start, end_column=10)
+    sheet.merge_cells(start_row=td_start, start_column=1, end_row=td_start, end_column=11)
     td_headers = ["Rank", "Player", "Team", "Availability", "Availability Evidence",
-        "Offensive TDs/G (Season / Last 3)", "Estimated TD Probability",
-        "Confidence (1–10)", "Rationale", "Risk Factors"]
+        "Verified Anytime TD Market Line", "Offensive TDs/G (Season / Last 3)",
+        "Estimated TD Probability", "Confidence (1–10)", "Rationale", "Risk Factors"]
     for col, value in enumerate(td_headers, 1):
         _style_header(sheet.cell(td_start + 1, col, value))
     scorers = analysis.get("touchdown_scorers", [])
     if not scorers:
-        sheet.merge_cells(start_row=td_start + 2, start_column=1, end_row=td_start + 2, end_column=10)
+        sheet.merge_cells(start_row=td_start + 2, start_column=1, end_row=td_start + 2, end_column=11)
         sheet.cell(td_start + 2, 1, "No touchdown scorer met the evidence threshold.")
     for row_num, scorer in enumerate(scorers, td_start + 2):
         values = [
             scorer.get("rank", row_num - td_start - 1), scorer.get("player", ""),
             scorer.get("team", ""), scorer.get("availability", "Not verified"),
             scorer.get("availability_evidence", "No current evidence supplied"),
+            scorer.get("market_line", "NOT VERIFIED — no sportsbook quote"),
             scorer.get("average_per_game", "Not available"),
             f"{scorer.get('estimated_td_probability', 0):.1f}%",
             scorer.get("confidence", ""), scorer.get("rationale", ""),
@@ -681,8 +670,10 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
         isinstance(cached.get("picks"), list)
         and isinstance(cached.get("touchdown_scorers"), list)
         and len(cached["touchdown_scorers"]) == 3
+        and all(item.get("market_source") and item.get("market_line") for item in cached["touchdown_scorers"])
         and len(cached["picks"]) == 5
-        and cached.get("analysis_version") == 16
+        and all(item.get("market_source") and item.get("market_line") and "NOT VERIFIED" not in item.get("market_line", "") for item in cached["picks"])
+        and cached.get("analysis_version") == 17
         and cached.get("analysis_quality_status") == "COMPLETE"
         and isinstance(cached.get("player_research_summary"), list)
         and bool(cached.get("ai_provider"))
