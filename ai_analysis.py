@@ -198,7 +198,7 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
         "summary": {"type": "string"},
         "game_script": {"type": "string"},
         "picks": {
-            "type": "array", "minItems": 5, "maxItems": 5,
+            "type": "array", "minItems": 0, "maxItems": 5,
             "items": {
                 "type": "object", "additionalProperties": False,
                 "properties": {
@@ -222,7 +222,7 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
             },
         },
         "touchdown_scorers": {
-            "type": "array", "minItems": 3, "maxItems": 3,
+            "type": "array", "minItems": 0, "maxItems": 3,
             "items": {
                 "type": "object", "additionalProperties": False,
                 "properties": {
@@ -2120,11 +2120,14 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "Return JSON only with summary, game_script, picks, exactly three touchdown_scorers, "
         "injury_impact and data_gaps. Include all schema fields. "
         f"Only these teams: {team_names[0]} and {team_names[1]}. "
-        "Return exactly five ranked PLAYER PROPS. Evaluate the full quoted candidate pool before ranking. "
+        "Return five ranked PLAYER PROPS when five exact, defensible, eligible quotes are supported; " 
+        "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. " 
+        "Evaluate the full quoted candidate pool before ranking. "
         "Every one of the five must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. "
         "Do not return game-level bets, "
         "moneylines, spreads, totals, model-only leans, or unverified props in this section. "
-        "Return exactly three anytime-touchdown candidates, and select only players whose exact names "
+        "Return three anytime-touchdown candidates when three verified and eligible scorers are supported; " 
+        "if fewer qualify, return only those supported and disclose the shortfall. Select only players whose exact names "
         "also appear in a supplied verified player_anytime_td YES quote. Do not use a TD probability "
         "as a substitute for a sportsbook market. Never invent statistics, lines, prices or sources. "
         "For Over/Under props, begin bet_description with the exact side and numeric line "
