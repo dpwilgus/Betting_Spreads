@@ -17,6 +17,15 @@ from live_research import (
 
 class LiveResearchTests(unittest.TestCase):
 
+    def test_research_returns_candidate_and_source_metadata_even_without_event_id(self):
+        result = collect_game_research({"Away Team": "Saints", "Home Team": "Bengals"})
+        self.assertIn("selected_player_candidates", result)
+        self.assertIn("team_statistics", result)
+        self.assertIn("roster_quarterbacks_by_team", result)
+        self.assertIn("confirmed_starting_qbs", result)
+        self.assertIn("RESEARCH SOURCE INDEX", result["research_text"])
+        self.assertTrue(any(source["url"].endswith("/scoreboard") for source in result["sources"]))
+
     def test_depth_chart_string_positions_preserve_true_qb1_order(self):
         roster = [
             {"id": "mills", "name": "Davis Mills", "position": "QB"},
