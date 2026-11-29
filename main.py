@@ -325,15 +325,15 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     summary_row = stats_start + 7
     projected_total = stats.get("projected_total") if isinstance(stats, dict) else None
     summary_lines = [
-        f"Projected score: {game.get('Away Team')} {stats.get('projected_away_points', 'Unavailable')} — "
-        f"{game.get('Home Team')} {stats.get('projected_home_points', 'Unavailable')} | "
+        f"Projected score: {game.get('Away Team')} {stats.get('projected_away_points') if stats.get('projected_away_points') is not None else 'Unavailable'} — "
+        f"{game.get('Home Team')} {stats.get('projected_home_points') if stats.get('projected_home_points') is not None else 'Unavailable'} | "
         f"Projected combined total: {projected_total if projected_total is not None else 'Unavailable'}",
-        f"Spread: {stats.get('spread_market', 'Unavailable')} | "
-        f"Model edge: {stats.get('spread_edge_points', 'Unavailable')} | "
-        f"Statistical read: {stats.get('spread_recommendation', 'Unavailable')}",
-        f"Total: {stats.get('total_market', 'Unavailable')} | "
-        f"Model edge: {stats.get('total_edge_points', 'Unavailable')} | "
-        f"Statistical read: {stats.get('total_recommendation', 'Unavailable')}",
+        f"Spread: {stats.get('spread_market') or 'Unavailable'} | "
+        f"Model edge: {stats.get('spread_edge_points') if stats.get('spread_edge_points') is not None else 'Unavailable'} | "
+        f"Statistical read: {stats.get('spread_recommendation') or 'Unavailable'}",
+        f"Total: {stats.get('total_market') or 'Unavailable'} | "
+        f"Model edge: {stats.get('total_edge_points') if stats.get('total_edge_points') is not None else 'Unavailable'} | "
+        f"Statistical read: {stats.get('total_recommendation') or 'Unavailable'}",
     ]
     for offset, line in enumerate(summary_lines):
         row = summary_row + offset
@@ -747,20 +747,45 @@ def _analysis_cache_path(game: dict) -> Path:
 def _save_cached_analysis(game: dict, analysis: dict) -> None:
     path = _analysis_cache_path(game)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(analysis, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    try:
+        payload = json.dumps(analysis, ensure_ascii=False, indent=2)
+        temporary_path.write_text(payload, encoding="utf-8")
+        temporary_path.replace(path)
+    except Exception:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
     if not isinstance(cached, dict):
         return False
+    picks = cached.get("picks")
+    scorers = cached.get("touchdown_scorers")
     structurally_complete = (
-        isinstance(cached.get("picks"), list)
-        and isinstance(cached.get("touchdown_scorers"), list)
-        and len(cached["touchdown_scorers"]) == 3
-        and all(item.get("market_source") and item.get("market_line") for item in cached["touchdown_scorers"])
-        and len(cached["picks"]) == 5
-        and all(item.get("market_source") and item.get("market_line") and "NOT VERIFIED" not in item.get("market_line", "") for item in cached["picks"])
+        isinstance(picks, list)
+        and len(picks) == 5
+        and all(
+            isinstance(item, dict)
+            and item.get("market_type") == "Player Prop"
+            and item.get("market_source")
+            and item.get("market_line")
+            and "NOT VERIFIED" not in str(item.get("market_line") or "").upper()
+            for item in picks
+        )
+        and isinstance(scorers, list)
+        and len(scorers) == 3
+        and all(
+            isinstance(item, dict)
+            and item.get("market_source")
+            and item.get("market_line")
+            and "NOT VERIFIED" not in str(item.get("market_line") or "").upper()
+            for item in scorers
+        )
         and cached.get("analysis_version") == 18
         and isinstance(cached.get("statistical_game_analysis"), dict)
         and cached.get("analysis_quality_status") == "COMPLETE"
@@ -941,7 +966,6 @@ def main() -> int:
                                 research["odds_api_status"] = f"unavailable: {odds_exc}"
                                 research["research_text"] += f"\n\nTHE ODDS API UNAVAILABLE: {odds_exc}. Do not claim sportsbook quotes are verified."
                             analysis = analyze_game(game, research)
-                            _save_cached_analysis(game, analysis)
                     else:
                         research = collect_game_research(game)
                         try:
@@ -952,7 +976,6 @@ def main() -> int:
                             research["odds_api_status"] = f"unavailable: {odds_exc}"
                             research["research_text"] += f"\n\nTHE ODDS API UNAVAILABLE: {odds_exc}. Do not claim sportsbook quotes are verified."
                         analysis = analyze_game(game, research)
-                        _save_cached_analysis(game, analysis)
                     if research:
                         analysis["statistical_game_analysis"] = build_statistical_game_analysis(
                             game, research
