@@ -166,6 +166,9 @@ class MatchupFilterTests(unittest.TestCase):
         values = [cell.value for row in sheet.iter_rows() for cell in row if cell.value]
         self.assertNotIn("UNDERDOG / UPSET WATCH", values)
         self.assertNotIn("SNEAKY PROPS & LADDER OPPORTUNITIES", values)
+        self.assertNotIn("MODEL-ONLY PROP LEANS (NOT VERIFIED SPORTSBOOK BETS)", values)
+        self.assertNotIn("GAME-LEVEL BET (FULL GAME ONLY)", values)
+        self.assertIn("Verified Anytime TD Market Line", values)
         self.assertIn("INJURY / NEWS IMPACT ANALYSIS", values)
         self.assertIn("COMPACTED (12,000 chars)", sheet["A3"].value)
 
