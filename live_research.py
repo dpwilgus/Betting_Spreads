@@ -1590,6 +1590,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     roster_quarterbacks_by_team: dict[str, list[str]] = {}
     confirmed_starting_qbs: dict[str, str] = {}
     verified_game_markets: list[dict[str, Any]] = []
+    team_statistics: dict[str, Any] = {}
+    team_recent_results: dict[str, list[dict[str, Any]]] = {}
+    team_ats_records: dict[str, list[dict[str, str]]] = {}
 
     if not event_id:
         sections.append("No ESPN event ID was supplied; only scoreboard context is available.")
@@ -2011,6 +2014,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                 )
                 try:
                     compact_team_data = _team_statistics(team_id)
+                    team_statistics[team_name] = compact_team_data
                     team_stat_sections.append(
                         f"ESPN CURRENT-SEASON TEAM STATISTICS — {team_name}: "
                         + json.dumps(
@@ -2023,6 +2027,43 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         "title": f"ESPN {endpoint_name} — {team_name}",
                         "url": endpoint_url,
                     })
+                    season_year = datetime.now(timezone.utc).year
+                    schedule_url = (
+                        "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                        f"teams/{team_id}/schedule?season={season_year}&seasontype=2"
+                    )
+                    try:
+                        schedule = _team_schedule(team_id, season_year)
+                        team_recent_results[team_name] = _extract_recent_team_results(
+                            schedule, team_id, limit=5
+                        )
+                        sources.append({
+                            "title": f"ESPN recent game results — {team_name}",
+                            "url": schedule_url,
+                        })
+                    except Exception as schedule_exc:
+                        team_recent_results[team_name] = []
+                        sections.append(
+                            f"ESPN recent schedule data unavailable for {team_name}: "
+                            f"{type(schedule_exc).__name__}"
+                        )
+                    ats_url = (
+                        "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+                        f"seasons/{season_year}/types/2/teams/{team_id}/ats?limit=100"
+                    )
+                    try:
+                        ats_payload = _team_ats_record(team_id, season_year)
+                        team_ats_records[team_name] = _extract_ats_summaries(ats_payload)
+                        sources.append({
+                            "title": f"ESPN season ATS records — {team_name}",
+                            "url": ats_url,
+                        })
+                    except Exception as ats_exc:
+                        team_ats_records[team_name] = []
+                        sections.append(
+                            f"ESPN season ATS data unavailable for {team_name}: "
+                            f"{type(ats_exc).__name__}"
+                        )
                 except Exception as exc:
                     sections.append(
                         f"ESPN {endpoint_name} endpoint unavailable for {team_name}: {exc}"
@@ -2067,11 +2108,24 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
             seen.add(source["url"])
             unique.append(source)
 
+    sections.append(
+        "RESEARCH SOURCE INDEX (use only these supplied URLs; do not invent citations):\n"
+        + "\n".join(
+            f"- {source.get('title', 'ESPN source')}: {source.get('url', '')}"
+            for source in unique if source.get("url")
+        )
+    )
+
     return {
         "research_text": "\n\n".join(sections),
         "sources": unique,
         "rosters": rosters,
         "injury_statuses": injury_statuses,
         "selected_player_candidates": selected_player_candidates,
+        "roster_quarterbacks_by_team": roster_quarterbacks_by_team,
+        "confirmed_starting_qbs": confirmed_starting_qbs,
+        "team_statistics": team_statistics,
+        "team_recent_results": team_recent_results,
+        "team_ats_records": team_ats_records,
         "verified_game_markets": verified_game_markets,
     }
