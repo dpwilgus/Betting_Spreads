@@ -31,7 +31,7 @@ class MatchupFilterTests(unittest.TestCase):
 
     def test_cache_with_exact_free_tier_counts_is_complete(self):
         cached = {
-            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
+            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
@@ -41,6 +41,19 @@ class MatchupFilterTests(unittest.TestCase):
             "ai_provider": "gemini",
         }
         self.assertTrue(_cached_analysis_is_complete(cached))
+
+    def test_cache_rejects_pick_without_player_prop_market_type(self):
+        cached = {
+            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
+            "injury_impact": [],
+            "player_research_summary": [],
+            "analysis_version": 18,
+            "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
+            "ai_provider": "gemini",
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_without_current_version_or_provider_is_incomplete(self):
         cached = {
