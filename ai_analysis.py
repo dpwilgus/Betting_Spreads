@@ -58,8 +58,9 @@ def _bounded_research_text(
                 or upper.startswith("THE ODDS API VERIFIED PLAYER-PROP QUOTES")
                 or upper.startswith("THE ODDS API VERIFIED FULL-GAME SPORTSBOOK MARKETS")):
             priority = -1
+        elif upper.startswith("RESEARCH SOURCE INDEX"):
+            priority = -1
         elif (upper.startswith("HEADER") or upper.startswith("INJURIES:")
-                or upper.startswith("RESEARCH SOURCE INDEX")
                 or upper.startswith("ESPN OFFENSIVE DEPTH CHART QUARTERBACKS")
                 or upper.startswith("ODDS API MARKET DISCOVERY")
                 or upper.startswith("THE ODDS API VERIFIED FULL-GAME")
@@ -85,6 +86,14 @@ def _bounded_research_text(
             priority = 3
         else:
             priority = 4
+        if upper.startswith("RESEARCH SOURCE INDEX"):
+            index_lines = section.splitlines()
+            if len(index_lines) > 1:
+                index_lines[1:] = sorted(
+                    index_lines[1:],
+                    key=lambda line: 0 if "ESPN player game log" in line.casefold() else 1,
+                )
+                section = "\n".join(index_lines)
         prioritized.append((priority, index, section))
 
     prioritized.sort(key=lambda item: (item[0], item[1]))
@@ -121,9 +130,9 @@ def _bounded_research_text(
     for priority, _, section in prioritized:
         separator = 2 if kept else 0
         if len(section) + separator > budget - used:
-            if priority == -1:
-                # Never discard the whole verified quote block. Retain as many
-                # complete quote lines as fit, beginning with its heading.
+            if priority < 0:
+                # Never discard the whole verified quote/source block. Retain as
+                # many complete lines as fit, beginning with its heading.
                 remaining_budget = max(0, budget - used - separator)
                 compact_lines = []
                 compact_length = 0
@@ -146,6 +155,29 @@ def _bounded_research_text(
         kept.append(section)
         used += separator + len(section)
 
+    # Do not retain player logs when prompt truncation removed their source URLs.
+    retained_index = next((
+        section for section in kept
+        if section.startswith("RESEARCH SOURCE INDEX")
+    ), "")
+    if retained_index:
+        filtered_kept = []
+        for section in kept:
+            if section.startswith("ESPN CURRENT-SEASON PLAYER GAME LOGS"):
+                try:
+                    _prefix, _separator, payload = section.partition(": ")
+                    records = json.loads(payload) if _separator else []
+                    player_name = str(records[0].get("player") or "") if records else ""
+                except (TypeError, ValueError, IndexError, AttributeError):
+                    player_name = ""
+                if not player_name or not any(
+                    "ESPN player game log" in line and player_name.casefold() in line.casefold()
+                    for line in retained_index.splitlines()
+                ):
+                    essential_omitted = True
+                    continue
+            filtered_kept.append(section)
+        kept = filtered_kept
     result = "\n\n".join(kept)
     if essential_omitted:
         result += ("\n\n" if result else "") + marker
@@ -2203,6 +2235,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
                 _apply_independent_injury_statuses(
                     td_check, research.get("injury_statuses", [])
                 )
+                _verify_touchdown_scorers(td_check, research)
                 _filter_td_scorers_by_usage(td_check, player_usage)
                 if len(td_check["touchdown_scorers"]) < 3:
                     raise RuntimeError(
@@ -2233,8 +2266,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data, research.get("injury_statuses", [])
     )
     prop_gaps = _filter_player_props_by_usage(data, player_usage)
-    td_gaps = _filter_td_scorers_by_usage(data, player_usage)
     td_market_gaps = _verify_touchdown_scorers(data, research)
+    td_gaps = _filter_td_scorers_by_usage(data, player_usage)
     news_evidence_text = "\n".join(
         line for line in str(research.get("research_text", "")).splitlines()
         if "ESPN RECENT TEAM NEWS" in line or "ADAM SCHEFTER PRIORITY NEWS" in line
