@@ -76,6 +76,59 @@ class StatisticalGameAnalysisTests(unittest.TestCase):
         self.assertIn("No statistical spread recommendation", result["spread_recommendation"])
         self.assertIn("No statistical total recommendation", result["total_recommendation"])
 
+    def test_points_allowed_total_is_always_divided_by_games(self):
+        stats = self.research["team_statistics"]["Home Team"]
+        stats["categories"]["general"][0]["value"] = "2"
+        stats["categories"]["defensive"][0]["value"] = "17"
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertEqual(result["teams"][1]["season_points_allowed_per_game"], 8.5)
+
+    def test_split_ats_rows_are_not_mislabeled_as_season_record(self):
+        self.research["team_ats_records"]["Away Team"] = [
+            {"label": "Last 5 ATS", "record": "3-2-0"},
+            {"label": "Home ATS", "record": "4-1-0"},
+        ]
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertEqual(result["teams"][0]["ats_season"], "Unavailable")
+        self.assertTrue(result["teams"][0]["ats_last5"].startswith("3-2-0"))
+
+    def test_recommendations_never_use_the_opposite_unquoted_side(self):
+        self.research["verified_sportsbook_game_markets"] = [
+            {"market_key": "spreads", "player": "Away Team", "point": 3.5,
+             "line": "Away Team +3.5", "price": "-110", "sportsbook": "DraftKings"},
+            {"market_key": "totals", "player": "Game Total", "side": "Over",
+             "point": 90.5, "price": "-110", "sportsbook": "DraftKings"},
+        ]
+        # Force the projection to favor the Home Team and a low total. Only
+        # Away +3.5 and Over 90.5 are quoted, so neither opposite side is bettable.
+        self.research["team_statistics"]["Away Team"]["categories"]["scoring"][0]["value"] = "5"
+        self.research["team_statistics"]["Home Team"]["categories"]["scoring"][0]["value"] = "5"
+        self.research["team_recent_results"]["Away Team"] = [
+            {"team_score": 5, "opponent_score": 30} for _ in range(5)
+        ]
+        self.research["team_recent_results"]["Home Team"] = [
+            {"team_score": 5, "opponent_score": 30} for _ in range(5)
+        ]
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertIn("No spread edge", result["spread_recommendation"])
+        self.assertIn("No total edge", result["total_recommendation"])
+        self.assertNotIn("Under ", result["total_recommendation"])
+        self.assertNotIn("Home Team to cover", result["spread_recommendation"])
+
+    def test_only_one_actionable_game_level_recommendation_is_returned(self):
+        self.research["verified_sportsbook_game_markets"] = [
+            {"market_key": "spreads", "player": "Away Team", "point": 25.0,
+             "line": "Away Team +25", "price": "-110", "sportsbook": "DraftKings"},
+            {"market_key": "totals", "player": "Game Total", "side": "Over",
+             "point": 10.5, "price": "-110", "sportsbook": "DraftKings"},
+        ]
+        result = build_statistical_game_analysis(self.game, self.research)
+        actionable = [
+            result["spread_recommendation"], result["total_recommendation"]
+        ]
+        self.assertEqual(sum("model edge" in item for item in actionable), 1)
+        self.assertEqual(sum("Comparison only" in item for item in actionable), 1)
+
     def test_statistical_section_is_explicitly_non_ai(self):
         result = build_statistical_game_analysis(self.game, self.research)
         self.assertIn("No AI-generated game-level analysis", result["methodology"])
