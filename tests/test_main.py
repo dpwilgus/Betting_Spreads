@@ -24,7 +24,7 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 17,
+            "analysis_version": 18,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
@@ -35,8 +35,9 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 17,
+            "analysis_version": 18,
             "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
             "ai_provider": "gemini",
         }
         self.assertTrue(_cached_analysis_is_complete(cached))
@@ -60,8 +61,9 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 17,
+            "analysis_version": 18,
             "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
             "ai_provider": "gemini",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
