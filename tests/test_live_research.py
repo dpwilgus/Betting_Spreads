@@ -1078,7 +1078,13 @@ class LiveResearchTests(unittest.TestCase):
             {"player":"T.J. Hockenson","team":"Minnesota Vikings","status":"Out"},
         ]
         rosters = {"Minnesota Vikings":["Jordan Addison","Gavin Bartholomew"]}
-        usage = {"gavinbartholomew":{"player":"Gavin Bartholomew","position":"TE"}}
+        usage = {
+            "gavinbartholomew":{"player":"Gavin Bartholomew","position":"TE"},
+            "tjhockenson":{
+                "player":"T.J. Hockenson","position":"TE",
+                "season":{"gamesPlayed":8,"receivingTargets":40},
+            },
+        }
         gaps = _filter_injury_impacts(
             data, statuses, rosters, ("Minnesota Vikings","Green Bay Packers"),
             player_usage=usage,
@@ -1086,6 +1092,33 @@ class LiveResearchTests(unittest.TestCase):
         self.assertEqual(len(data["injury_impact"]), 1)
         self.assertEqual(data["injury_impact"][0]["affected_player"], "Gavin Bartholomew")
         self.assertTrue(any("cannot be listed as their own beneficiary" in gap for gap in gaps))
+
+    def test_injury_impact_rejects_irrelevant_backup_as_injury_cause(self):
+        from ai_analysis import _filter_injury_impacts
+
+        data = {"injury_impact":[{
+            "injured_player":"Spencer Rattler","team":"New Orleans Saints",
+            "affected_player":"Tyler Shough","affected_team":"New Orleans Saints",
+            "impact_direction":"Positive","impact_type":"Injury",
+        }]}
+        statuses = [{
+            "player":"Spencer Rattler","team":"New Orleans Saints",
+            "status":"Out","position":"QB",
+        }]
+        rosters = {"New Orleans Saints":["Spencer Rattler","Tyler Shough"]}
+        usage = {
+            "tylershough":{
+                "player":"Tyler Shough","position":"QB",
+                "season":{"gamesPlayed":8,"passingAttempts":220},
+            }
+        }
+        gaps = _filter_injury_impacts(
+            data, statuses, rosters,
+            ("New Orleans Saints","Cincinnati Bengals"),
+            player_usage=usage,
+        )
+        self.assertEqual(data["injury_impact"], [])
+        self.assertTrue(any("starter-level workload" in gap for gap in gaps))
 
     def test_team_news_compaction_preserves_headline_date_and_source(self):
         from live_research import _team_news
