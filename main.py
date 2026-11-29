@@ -786,7 +786,7 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
             and "NOT VERIFIED" not in str(item.get("market_line") or "").upper()
             for item in scorers
         )
-        and cached.get("analysis_version") == 18
+        and cached.get("analysis_version") == 19
         and isinstance(cached.get("statistical_game_analysis"), dict)
         and cached.get("analysis_quality_status") == "COMPLETE"
         and isinstance(cached.get("player_research_summary"), list)
