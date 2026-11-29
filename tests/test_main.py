@@ -1,8 +1,14 @@
 import unittest
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 from openpyxl import Workbook
 
 from main import (
     _cached_analysis_is_complete,
+    _save_cached_analysis,
+    _analysis_cache_path,
     _write_matchup_sheet,
     filter_requested_matchup,
     filter_sunday_games,
@@ -54,6 +60,33 @@ class MatchupFilterTests(unittest.TestCase):
             "ai_provider": "gemini",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_rejects_malformed_pick_and_scorer_rows(self):
+        cached = {
+            "picks": [None] * 5,
+            "touchdown_scorers": [None] * 3,
+            "analysis_version": 19,
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_save_uses_atomic_replace_and_preserves_prior_file_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            game = {
+                "Away Team": "Away Team", "Home Team": "Home Team",
+                "Game Date (ET)": "2026-12-01",
+            }
+            with patch("main.application_directory", return_value=Path(directory)):
+                cache_path = _analysis_cache_path(game)
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text('{"prior": true}', encoding="utf-8")
+                with patch.object(Path, "replace", side_effect=OSError("simulated replace failure")):
+                    with self.assertRaises(OSError):
+                        _save_cached_analysis(game, {"new": True})
+                self.assertEqual(
+                    json.loads(cache_path.read_text(encoding="utf-8")),
+                    {"prior": True},
+                )
+                self.assertFalse(cache_path.with_suffix(cache_path.suffix + ".tmp").exists())
 
     def test_cache_without_current_version_or_provider_is_incomplete(self):
         cached = {
