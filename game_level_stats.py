@@ -194,11 +194,14 @@ def build_statistical_game_analysis(
                 edge = (home_points - away_points) + point
                 selected_team = names[1]
             spread_edge = round(edge, 1)
+            opposite_team = names[1] if selected_team == names[0] else names[0]
+            opposite_line = -point
             spread_recommendation = (
-                f"{selected_team} to cover {spread_quote.get('point'):+g} "
+                f"{selected_team} to cover {point:+g} "
                 f"({spread_edge:+.1f}-point model edge)"
                 if spread_edge >= 1.5 else
-                f"Opposite side has a {abs(spread_edge):.1f}-point model edge"
+                f"{opposite_team} to cover {opposite_line:+g} "
+                f"({abs(spread_edge):.1f}-point model edge)"
                 if spread_edge <= -1.5 else
                 "No spread edge — model is within 1.5 points of the market"
             )
@@ -209,9 +212,9 @@ def build_statistical_game_analysis(
         if line is not None:
             total_edge = round(projected_total - line, 1)
             total_recommendation = (
-                f"Over {line:g} ({total_edge:+.1f}-point model edge)"
+                f"Over {line:g} ({total_edge:.1f}-point model edge)"
                 if total_edge >= 1.5 else
-                f"Under {line:g} ({total_edge:+.1f}-point model edge)"
+                f"Under {line:g} ({abs(total_edge):.1f}-point model edge; model total is below the line)"
                 if total_edge <= -1.5 else
                 "No total edge — model is within 1.5 points of the market"
             )
@@ -233,8 +236,8 @@ def build_statistical_game_analysis(
         "spread_edge_points": spread_edge,
         "spread_recommendation": spread_recommendation,
         "total_market": (
-            f"{total_quote.get('side')} {total_quote.get('point')} "
-            f"({total_quote.get('price')}) — {total_quote.get('sportsbook')}"
+            f"Total {total_quote.get('point')} "
+            f"(quoted side {total_quote.get('side')}, {total_quote.get('price')}) — {total_quote.get('sportsbook')}"
             if total_quote else "No verified sportsbook total quote"
         ),
         "total_edge_points": total_edge,
