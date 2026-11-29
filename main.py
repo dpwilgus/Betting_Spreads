@@ -762,7 +762,7 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict):
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 19:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
@@ -786,7 +786,6 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
             and "NOT VERIFIED" not in str(item.get("market_line") or "").upper()
             for item in scorers
         )
-        and cached.get("analysis_version") == 19
         and isinstance(cached.get("statistical_game_analysis"), dict)
         and cached.get("analysis_quality_status") == "COMPLETE"
         and isinstance(cached.get("player_research_summary"), list)
