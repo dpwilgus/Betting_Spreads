@@ -6,6 +6,8 @@ from ai_analysis import (
     _filter_partial_period_game_picks,
     _merge_provider_analyses,
     _prioritize_data_gaps,
+    _separate_unverified_player_props,
+    _verify_touchdown_scorers,
     _validate_analysis,
 )
 
@@ -152,6 +154,54 @@ class FreeTierScopeTests(unittest.TestCase):
         self.assertEqual(len(result), 4)
         self.assertEqual(len(set(result)), 4)
         self.assertTrue(result[0].startswith("Quality shortfall"))
+
+
+    def test_unverified_player_props_are_removed_not_saved_as_model_only(self):
+        data = {"picks": [{
+            "market_type": "Player Prop",
+            "player_or_team": "Example Receiver",
+            "bet_description": "Over 60.5 receiving yards",
+            "market_line": "Model threshold",
+        }]}
+        gaps = _separate_unverified_player_props(data, {"verified_player_prop_markets": []})
+        self.assertEqual(data["picks"], [])
+        self.assertNotIn("model_only_picks", data)
+        self.assertTrue(any("no exact player" in gap for gap in gaps))
+
+    def test_verified_player_prop_requires_exact_quote_and_attaches_source(self):
+        quote = {
+            "player": "Example Receiver", "market_key": "player_reception_yds",
+            "market_type": "player", "side": "Over", "point": 60.5,
+            "line": "Over 60.5", "price": "-110", "sportsbook": "DraftKings",
+            "source_url": "https://the-odds-api.com/", "retrieved_at": "2026-11-29T12:00:00Z",
+        }
+        data = {"picks": [{
+            "market_type": "Player Prop", "player_or_team": "Example Receiver",
+            "bet_description": "Over 60.5 receiving yards",
+            "play_threshold": "Over 60.5",
+        }]}
+        self.assertEqual(_separate_unverified_player_props(data, {"verified_player_prop_markets": [quote]}), [])
+        self.assertEqual(len(data["picks"]), 1)
+        self.assertIn("DraftKings", data["picks"][0]["market_line"])
+        self.assertEqual(data["picks"][0]["market_source"], quote["source_url"])
+
+    def test_touchdown_scorers_require_verified_anytime_td_yes_quotes(self):
+        data = {"touchdown_scorers": [{"player": "Example Runner", "team": "Example Team"}]}
+        gaps = _verify_touchdown_scorers(data, {"verified_player_prop_markets": []})
+        self.assertEqual(data["touchdown_scorers"], [])
+        self.assertTrue(any("no verified anytime-touchdown" in gap for gap in gaps))
+
+    def test_verified_anytime_td_quote_is_attached_to_scorer(self):
+        quote = {
+            "player": "Example Runner", "market_key": "player_anytime_td",
+            "market_type": "player", "side": "Yes", "line": "Yes",
+            "price": "+250", "sportsbook": "DraftKings",
+            "source_url": "https://the-odds-api.com/", "retrieved_at": "2026-11-29T12:00:00Z",
+        }
+        data = {"touchdown_scorers": [{"player": "Example Runner", "team": "Example Team"}]}
+        self.assertEqual(_verify_touchdown_scorers(data, {"verified_player_prop_markets": [quote]}), [])
+        self.assertIn("DraftKings", data["touchdown_scorers"][0]["market_line"])
+        self.assertEqual(data["touchdown_scorers"][0]["market_source"], quote["source_url"])
 
     def test_player_props_are_not_limited_by_game_market_filter(self):
         data = {"picks": [
