@@ -8,7 +8,7 @@ Review each matchup before workbook export:
 - A claimed sportsbook line must match an exact supplied market, side, point, price, book, and source. Otherwise label it Not verified.
 - A play threshold is a model target, never a claimed sportsbook offer.
 - Hit probability must remain distinct from confidence.
-- Return exactly five ranked betting opportunities and no more than one full-game game-level recommendation; reject all first-half and first-quarter game markets.
-- Return exactly three anytime touchdown candidates with supported scoring roles and availability; lower confidence and disclose limitations where evidence is weaker.
+- Return up to five ranked betting opportunities, targeting five when verified evidence supports them; disclose any evidence-limited shortfall. Allow no more than one full-game game-level recommendation; reject all first-half and first-quarter markets.
+- Return up to three verified anytime-touchdown candidates with supported scoring roles and availability; target three when evidence supports them and disclose any shortfall.
 - Retain only material injury/news impacts with traceable evidence and affected-player/unit context.
 - Reject fabricated lines, statistics, injuries, source claims, or false claims of simulation/backtesting.
