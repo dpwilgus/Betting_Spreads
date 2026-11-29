@@ -1730,6 +1730,14 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         filtered_injury_sections.append(section)
                 injury_sections = filtered_injury_sections
 
+            for team_name, player_name in confirmed_starting_qbs.items():
+                news_sections.append(
+                    f"CURRENT STARTING QUARTERBACK — {team_name}: {player_name}. "
+                    "This is the latest dated starter confirmation found in the supplied team-news "
+                    "evidence. Do not describe the quarterback situation as unclear or identify an "
+                    "older backup as the starter."
+                )
+
             for team_id, team_name in teams.items():
                 endpoint_name = "statistics"
                 endpoint_url = (
