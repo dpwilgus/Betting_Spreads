@@ -645,9 +645,9 @@ class ProviderFallbackTests(unittest.TestCase):
         system_prompt, base_user_prompt = generate.call_args.args[:2]
         prompt_factory = generate.call_args.kwargs["prompt_factory"]
         system_prompt, user_prompt = prompt_factory("gemini")
-        self.assertIn("exactly five ranked VERIFIED PLAYER PROPS", system_prompt)
-        self.assertIn("Return exactly five ranked PLAYER PROPS", user_prompt)
-        self.assertIn("Every one of the five must match an exact supplied Odds API player", user_prompt)
+        self.assertIn("five ranked VERIFIED PLAYER PROPS when five exact", system_prompt)
+        self.assertIn("Return five ranked PLAYER PROPS when five exact", user_prompt)
+        self.assertIn("Every returned pick must match an exact supplied Odds API player", user_prompt)
         self.assertIn("Do not produce any game-level recommendation", user_prompt)
         self.assertNotIn("Model-only leans remain separate", user_prompt)
         self.assertIn("CURRENT INJURY EVIDENCE", user_prompt)
@@ -659,7 +659,7 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertIn('"estimated_td_probability"', system_prompt)
         self.assertIn("statistical_rationale", user_prompt)
         self.assertIn("touchdown_scorers", user_prompt)
-        self.assertIn("exactly three touchdown_scorers", user_prompt)
+        self.assertIn("Return three anytime-touchdown candidates when three verified", user_prompt)
         self.assertNotIn("full-game game-level recommendation", user_prompt)
         self.assertNotIn("Never recommend first-half, first-quarter", user_prompt)
         self.assertNotIn("underdog_analysis", user_prompt)
