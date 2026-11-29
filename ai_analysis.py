@@ -801,6 +801,7 @@ def _validate_analysis(
     require_underdog: bool = False,
     expected_underdog: str | None = None,
     expected_spread: float | None = None,
+    require_exact_counts: bool = False,
 ) -> None:
     if not isinstance(data.get("summary"), str) or not isinstance(data.get("game_script"), str):
         raise RuntimeError("AI response is missing the matchup summary or game script.")
@@ -813,10 +814,10 @@ def _validate_analysis(
     underdog_response = data.get("underdog_analysis", [])
     picks = data.get("picks")
     scorers = data.get("touchdown_scorers")
-    if not isinstance(picks, list) or len(picks) != 5:
-        raise RuntimeError("AI response must contain exactly five betting opportunities.")
-    if not isinstance(scorers, list) or len(scorers) != 3:
-        raise RuntimeError("AI response must contain exactly three touchdown candidates.")
+    if not isinstance(picks, list) or len(picks) > 5 or (require_exact_counts and len(picks) != 5):
+        raise RuntimeError("AI response must contain exactly five betting opportunities." if require_exact_counts else "AI response must contain at most five betting opportunities.")
+    if not isinstance(scorers, list) or len(scorers) > 3 or (require_exact_counts and len(scorers) != 3):
+        raise RuntimeError("AI response must contain exactly three touchdown candidates." if require_exact_counts else "AI response may contain at most three touchdown candidates.")
     # These are optional output sections. Treat omitted sections as empty rather
     # than rejecting otherwise valid analyses that contain picks or TD candidates.
     injury_response = data.get("injury_impact", [])
@@ -884,7 +885,7 @@ def _validate_analysis(
         valid_scorers.append(scorer)
     data["touchdown_scorers"] = valid_scorers
     scorers = valid_scorers
-    if len(scorers) != 3:
+    if require_exact_counts and len(scorers) != 3:
         raise RuntimeError(
             f"AI response must contain exactly three valid touchdown candidates after sanitization; received {len(scorers)}."
         )
@@ -947,7 +948,7 @@ def _validate_analysis(
                     "AI suggested a player prop for someone not found on either current ESPN roster: "
                     + str(item.get("player_or_team", ""))
                 )
-    if len(picks) != 5:
+    if require_exact_counts and len(picks) != 5:
         raise RuntimeError(
             f"AI response must contain exactly five betting opportunities; received {len(picks)}."
         )
@@ -1017,7 +1018,7 @@ def _validate_analysis(
 
     if not isinstance(data.get("data_gaps", []), list):
         raise RuntimeError("AI data_gaps must be a list.")
-    if len(data.get("data_gaps", [])) > 4:
+    if require_exact_counts and len(data.get("data_gaps", [])) > 4:
         raise RuntimeError("AI response may contain no more than four data gaps.")
 
 
@@ -2052,6 +2053,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     rosters = research.get("rosters")
     validator = lambda result: _validate_analysis(
         result, rosters=rosters, team_names=team_names,
+        require_exact_counts=True,
     )
     provider_results, provider_failures, configured_provider_names = generate_json_ensemble(
         instructions,

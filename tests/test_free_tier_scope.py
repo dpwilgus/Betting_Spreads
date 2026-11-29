@@ -83,7 +83,7 @@ class FreeTierScopeTests(unittest.TestCase):
             "injury_impact": [], "data_gaps": [],
         }
         with self.assertRaisesRegex(RuntimeError, "exactly five"):
-            _validate_analysis(data)
+            _validate_analysis(data, require_exact_counts=True)
 
     def test_validator_rejects_fewer_than_three_scorers_after_sanitization(self):
         picks = [{
@@ -107,7 +107,7 @@ class FreeTierScopeTests(unittest.TestCase):
             "injury_impact": [], "data_gaps": [],
         }
         with self.assertRaisesRegex(RuntimeError, "exactly three valid"):
-            _validate_analysis(data)
+            _validate_analysis(data, require_exact_counts=True)
 
     def test_ensemble_retains_five_scorer_candidates_for_post_merge_eligibility(self):
         def scorer(name, rank):
