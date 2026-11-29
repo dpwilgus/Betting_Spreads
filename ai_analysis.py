@@ -1774,6 +1774,19 @@ def _underdog_format_instruction(
     )
 
 
+def _prioritize_data_gaps(gaps: list[str], limit: int = 4) -> list[str]:
+    """Deduplicate and keep the most actionable quality warnings within the schema limit."""
+    unique = list(dict.fromkeys(str(gap) for gap in gaps if str(gap).strip()))
+    unique.sort(key=lambda gap: (
+        0 if "quality shortfall" in gap.casefold() else
+        1 if any(term in gap.casefold() for term in (
+            "removed", "unverified", "injury", "availability", "market",
+        )) else 2,
+        gap.casefold(),
+    ))
+    return unique[:max(0, int(limit))]
+
+
 def _merge_provider_analyses(
     provider_results: list[tuple[dict[str, Any], str]],
     verified_quotes: list[dict[str, Any]],
@@ -1943,14 +1956,7 @@ def _merge_provider_analyses(
             if gap and str(gap) not in gaps:
                 gaps.append(str(gap))
     data["injury_impact"] = impacts[:5]
-    data["data_gaps"] = sorted(
-        gaps,
-        key=lambda gap: (
-            0 if "quality shortfall" in gap.casefold() else
-            1 if any(term in gap.casefold() for term in ("removed", "unverified", "injury", "availability", "market")) else 2,
-            gap.casefold(),
-        ),
-    )[:4]
+    data["data_gaps"] = _prioritize_data_gaps(gaps, 4)
     data["ensemble_provider_names"] = [name for _result, name in provider_results]
     data["ensemble_primary_provider"] = primary_name
     return data, primary_name
@@ -2120,6 +2126,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data.setdefault("data_gaps", []).append(
             "Overlapping same-team moneyline/spread recommendations were deduplicated; only the higher-confidence option was retained."
         )
+    data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
     data["analysis_version"] = 16

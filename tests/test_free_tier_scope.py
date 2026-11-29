@@ -5,6 +5,7 @@ from ai_analysis import (
     _filter_free_tier_game_picks,
     _filter_partial_period_game_picks,
     _merge_provider_analyses,
+    _prioritize_data_gaps,
     _validate_analysis,
 )
 
@@ -137,6 +138,20 @@ class FreeTierScopeTests(unittest.TestCase):
         merged, _ = _merge_provider_analyses([(first, "gemini"), (second, "nvidia")], [])
         self.assertEqual(len(merged["data_gaps"]), 4)
         self.assertEqual(len(set(merged["data_gaps"])), 4)
+
+    def test_all_final_data_gaps_are_prioritized_deduplicated_and_capped(self):
+        gaps = [
+            "Optional recap omitted",
+            "A sportsbook market was removed as unverified",
+            "Quality shortfall: only 4 of 5 picks survived",
+            "Optional recap omitted",
+            "Player injury status could not be confirmed",
+            "One additional low-priority detail",
+        ]
+        result = _prioritize_data_gaps(gaps, 4)
+        self.assertEqual(len(result), 4)
+        self.assertEqual(len(set(result)), 4)
+        self.assertTrue(result[0].startswith("Quality shortfall"))
 
     def test_player_props_are_not_limited_by_game_market_filter(self):
         data = {"picks": [

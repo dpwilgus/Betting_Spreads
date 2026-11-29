@@ -683,7 +683,7 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
         and len(cached["touchdown_scorers"]) == 3
         and len(cached["picks"]) == 5
         and cached.get("analysis_version") == 16
-        and cached.get("analysis_quality_status", "COMPLETE") == "COMPLETE"
+        and cached.get("analysis_quality_status") == "COMPLETE"
         and isinstance(cached.get("player_research_summary"), list)
         and bool(cached.get("ai_provider"))
     )
