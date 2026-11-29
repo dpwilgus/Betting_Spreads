@@ -166,7 +166,7 @@ class FreeTierScopeTests(unittest.TestCase):
         }]}
         gaps = _separate_unverified_player_props(data, {"verified_player_prop_markets": []})
         self.assertEqual(data["picks"], [])
-        self.assertNotIn("model_only_picks", data)
+        self.assertEqual(data["model_only_picks"], [])
         self.assertTrue(any("no exact player" in gap for gap in gaps))
 
     def test_verified_player_prop_requires_exact_quote_and_attaches_source(self):
