@@ -1305,6 +1305,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     news_articles_by_team: dict[str, list[dict[str, Any]]] = {}
     roster_quarterbacks_by_team: dict[str, list[str]] = {}
     confirmed_starting_qbs: dict[str, str] = {}
+    confirmed_starting_qb_dates: dict[str, str] = {}
     verified_game_markets: list[dict[str, Any]] = []
     team_statistics: dict[str, Any] = {}
     team_recent_results: dict[str, list[dict[str, Any]]] = {}
@@ -1457,6 +1458,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                 if player.get("position") == "QB"
                             ]
                         if depth_qb_names:
+                            roster_quarterbacks_by_team[team_name] = list(dict.fromkeys(
+                                roster_quarterbacks_by_team.get(team_name, []) + depth_qb_names
+                            ))
                             sections.append(
                                 f"ESPN OFFENSIVE DEPTH CHART QUARTERBACKS — {team_name}: "
                                 + "; ".join(
@@ -1618,7 +1622,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         and str(item.get("player", "")).casefold() == player_name.casefold()
                     ]
                     if not matching_reports:
-                        confirmed_starting_qbs[team_name] = player_name
+                        if confirmation["published"] >= confirmed_starting_qb_dates.get(team_name, ""):
+                            confirmed_starting_qbs[team_name] = player_name
+                            confirmed_starting_qb_dates[team_name] = confirmation["published"]
                         news_sections.append(
                             f"CONFIRMED STARTING QB ROLE — {team_name}: {player_name} "
                             f"named to start in dated team news ({confirmation['published']}): "
@@ -1640,7 +1646,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                     injury_statuses[:] = [
                         item for item in injury_statuses if id(item) not in superseded_ids
                     ]
-                    confirmed_starting_qbs[team_name] = player_name
+                    if confirmation["published"] >= confirmed_starting_qb_dates.get(team_name, ""):
+                        confirmed_starting_qbs[team_name] = player_name
+                        confirmed_starting_qb_dates[team_name] = confirmation["published"]
                     latest_report = max(
                         superseded_reports,
                         key=lambda item: str(item.get("report_date") or ""),
