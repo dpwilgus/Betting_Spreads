@@ -1393,6 +1393,16 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
         })
         try:
             data = _get_json(api_url)
+            season_metadata = (data.get("header") or {}).get("season") or {}
+            event_season = (
+                season_metadata.get("year") if isinstance(season_metadata, dict)
+                else season_metadata
+            )
+            season_candidate = event_season or game.get("Season") or game.get("season")
+            try:
+                season_year = int(season_candidate)
+            except (TypeError, ValueError):
+                season_year = datetime.now(timezone.utc).year
             compact = _compact_summary(data, retrieved_at)
             verified_game_markets = _compact_pickcenter(data, retrieved_at)
             sections.extend([
@@ -1562,11 +1572,11 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         for player in selected_players:
                             gamelog_url = (
                                 "https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/"
-                                f"athletes/{player['id']}/gamelog?season={datetime.now(timezone.utc).year}&seasontype=2"
+                                f"athletes/{player['id']}/gamelog?season={season_year}&seasontype=2"
                             )
                             try:
                                 gamelog = _fetch_player_gamelog(
-                                    player["id"], datetime.now(timezone.utc).year
+                                    player["id"], season_year
                                 )
                                 player_records.append({
                                     "player": player["name"],
@@ -1850,46 +1860,49 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         "title": f"ESPN {endpoint_name} — {team_name}",
                         "url": endpoint_url,
                     })
-                    season_year = datetime.now(timezone.utc).year
-                    schedule_url = (
-                        "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
-                        f"teams/{team_id}/schedule?season={season_year}&seasontype=2"
-                    )
-                    try:
-                        schedule = _team_schedule(team_id, season_year)
-                        team_recent_results[team_name] = _extract_recent_team_results(
-                            schedule, team_id, limit=5
-                        )
-                        sources.append({
-                            "title": f"ESPN recent game results — {team_name}",
-                            "url": schedule_url,
-                        })
-                    except Exception as schedule_exc:
-                        team_recent_results[team_name] = []
-                        sections.append(
-                            f"ESPN recent schedule data unavailable for {team_name}: "
-                            f"{type(schedule_exc).__name__}"
-                        )
-                    ats_url = (
-                        "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
-                        f"seasons/{season_year}/types/2/teams/{team_id}/ats?limit=100"
-                    )
-                    try:
-                        ats_payload = _team_ats_record(team_id, season_year)
-                        team_ats_records[team_name] = _extract_ats_summaries(ats_payload)
-                        sources.append({
-                            "title": f"ESPN season ATS records — {team_name}",
-                            "url": ats_url,
-                        })
-                    except Exception as ats_exc:
-                        team_ats_records[team_name] = []
-                        sections.append(
-                            f"ESPN season ATS data unavailable for {team_name}: "
-                            f"{type(ats_exc).__name__}"
-                        )
                 except Exception as exc:
                     sections.append(
-                        f"ESPN {endpoint_name} endpoint unavailable for {team_name}: {exc}"
+                        f"ESPN {endpoint_name} endpoint unavailable for {team_name}: {type(exc).__name__}"
+                    )
+
+                # Schedule and ATS evidence are independent feeds. A statistics
+                # endpoint failure must not suppress either of these requests.
+                schedule_url = (
+                    "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                    f"teams/{team_id}/schedule?season={season_year}&seasontype=2"
+                )
+                try:
+                    schedule = _team_schedule(team_id, season_year)
+                    team_recent_results[team_name] = _extract_recent_team_results(
+                        schedule, team_id, limit=5
+                    )
+                    sources.append({
+                        "title": f"ESPN recent game results — {team_name}",
+                        "url": schedule_url,
+                    })
+                except Exception as schedule_exc:
+                    team_recent_results[team_name] = []
+                    sections.append(
+                        f"ESPN recent schedule data unavailable for {team_name}: "
+                        f"{type(schedule_exc).__name__}"
+                    )
+
+                ats_url = (
+                    "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+                    f"seasons/{season_year}/types/2/teams/{team_id}/ats?limit=100"
+                )
+                try:
+                    ats_payload = _team_ats_record(team_id, season_year)
+                    team_ats_records[team_name] = _extract_ats_summaries(ats_payload)
+                    sources.append({
+                        "title": f"ESPN season ATS records — {team_name}",
+                        "url": ats_url,
+                    })
+                except Exception as ats_exc:
+                    team_ats_records[team_name] = []
+                    sections.append(
+                        f"ESPN season ATS data unavailable for {team_name}: "
+                        f"{type(ats_exc).__name__}"
                     )
             # Keep game-summary injuries as supplemental evidence even when
             # the Core API returns injuries for only one of the two teams.
