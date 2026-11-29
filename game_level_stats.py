@@ -68,6 +68,16 @@ def _record_parts(value: str) -> tuple[int, int, int] | None:
     return int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
 
 
+def _ats_display(record: str) -> str:
+    parts = _record_parts(record)
+    if not parts:
+        return record or "Unavailable"
+    wins, losses, pushes = parts
+    decisions = wins + losses
+    percentage = (wins / decisions * 100) if decisions else 0.0
+    return f"{record} ({percentage:.1f}% covers; pushes excluded)"
+
+
 def _ats_records(records: list[dict[str, Any]]) -> tuple[str, str]:
     season = ""
     last_five = ""
@@ -87,7 +97,7 @@ def _ats_records(records: list[dict[str, Any]]) -> tuple[str, str]:
             if isinstance(item, dict) and _record_parts(str(item.get("record") or "")):
                 season = str(item["record"])
                 break
-    return season or "Unavailable", last_five or "Unavailable"
+    return _ats_display(season), _ats_display(last_five)
 
 
 def _norm(value: Any) -> str:
