@@ -169,18 +169,27 @@ def build_statistical_game_analysis(
         offense_recent = team["last5_points_for_per_game"]
         defense_season = opponent["season_points_allowed_per_game"]
         defense_recent = opponent["last5_points_allowed_per_game"]
-        if offense_season is None or defense_season is None:
-            projections.append(None)
-            continue
+        # Prefer a season/last-five blend, but do not abandon the projection
+        # when one ESPN statistics feed is missing. Use available recent results
+        # as the fallback evidence, and disclose unavailable components below.
         offense_blend = (
             0.60 * offense_season + 0.40 * offense_recent
-            if offense_recent is not None else offense_season
+            if offense_season is not None and offense_recent is not None
+            else offense_season if offense_season is not None else offense_recent
         )
         defense_blend = (
             0.60 * defense_season + 0.40 * defense_recent
-            if defense_recent is not None else defense_season
+            if defense_season is not None and defense_recent is not None
+            else defense_season if defense_season is not None else defense_recent
         )
-        projections.append(round((offense_blend + defense_blend) / 2, 1))
+        if offense_blend is None and defense_blend is None:
+            projections.append(None)
+        elif offense_blend is None:
+            projections.append(round(defense_blend, 1))
+        elif defense_blend is None:
+            projections.append(round(offense_blend, 1))
+        else:
+            projections.append(round((offense_blend + defense_blend) / 2, 1))
 
     quotes = research.get("verified_sportsbook_game_markets", [])
     quotes = quotes if isinstance(quotes, list) else []
