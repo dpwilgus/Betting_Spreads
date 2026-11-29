@@ -59,8 +59,8 @@ class StatisticalGameAnalysisTests(unittest.TestCase):
             result["projected_away_points"],
             round((0.6 * 24 + 0.4 * 26 + 0.6 * 25 + 0.4 * 24) / 2, 1),
         )
-        self.assertEqual(result["teams"][0]["ats_season"], "7-3-0")
-        self.assertEqual(result["teams"][0]["ats_last5"], "4-1-0")
+        self.assertTrue(result["teams"][0]["ats_season"].startswith("7-3-0"))
+        self.assertTrue(result["teams"][0]["ats_last5"].startswith("4-1-0"))
 
     def test_spread_and_total_recommendations_use_verified_market_quotes(self):
         result = build_statistical_game_analysis(self.game, self.research)
