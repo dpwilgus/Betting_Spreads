@@ -43,7 +43,7 @@ def _season_scoring(team_stats: dict[str, Any]) -> tuple[float | None, float | N
     if points_allowed is None:
         raw_allowed = _team_stat(team_stats, "defensive", ("pointsAllowed",))
         if raw_allowed is not None:
-            points_allowed = raw_allowed / games if games and raw_allowed > games * 10 else raw_allowed
+            points_allowed = raw_allowed / games if games else None
     return ppg, points_allowed
 
 
@@ -107,11 +107,7 @@ def _ats_records(records: list[dict[str, Any]]) -> tuple[str, str]:
             last_five = record
         elif any(term in label for term in ("overall", "season", "all games", "total")):
             season = record
-    if not season:
-        for item in records if isinstance(records, list) else []:
-            if isinstance(item, dict) and _record_parts(str(item.get("record") or "")):
-                season = str(item["record"])
-                break
+    # Never relabel a last-five or home/away split as the overall season record.
     return _ats_display(season), _ats_display(last_five)
 
 
@@ -209,8 +205,8 @@ def build_statistical_game_analysis(
     away_key, home_key = map(_norm, names)
     away_spread_quotes = [q for q in spread_quotes if _norm(q.get("player")) == away_key]
     home_spread_quotes = [q for q in spread_quotes if _norm(q.get("player")) == home_key]
-    spread_quote = _best_quote(away_spread_quotes) or _best_quote(home_spread_quotes)
-    total_quote = _best_quote(total_quotes)
+    spread_quote = None
+    total_quote = None
     away_points, home_points = projections
     projected_total = (
         round(away_points + home_points, 1)
@@ -218,41 +214,67 @@ def build_statistical_game_analysis(
     )
     spread_edge = None
     spread_recommendation = "No statistical spread recommendation — verified spread quote or scoring projection unavailable."
-    if spread_quote and away_points is not None and home_points is not None:
-        quote_team = _norm(spread_quote.get("player"))
-        point = _number(spread_quote.get("point"))
-        if point is not None:
+    spread_candidates = []
+    if away_points is not None and home_points is not None:
+        for quote in away_spread_quotes + home_spread_quotes:
+            quote_team = _norm(quote.get("player"))
+            point = _number(quote.get("point"))
+            if point is None:
+                continue
             if quote_team == away_key:
                 edge = (away_points - home_points) + point
                 selected_team = names[0]
-            else:
+            elif quote_team == home_key:
                 edge = (home_points - away_points) + point
                 selected_team = names[1]
-            spread_edge = round(edge, 1)
-            opposite_team = names[1] if selected_team == names[0] else names[0]
-            opposite_line = -point
-            spread_recommendation = (
-                f"{selected_team} to cover {point:+g} "
-                f"({spread_edge:+.1f}-point model edge)"
-                if spread_edge >= 1.5 else
-                f"{opposite_team} to cover {opposite_line:+g} "
-                f"({abs(spread_edge):.1f}-point model edge)"
-                if spread_edge <= -1.5 else
-                "No spread edge — model is within 1.5 points of the market"
-            )
+            else:
+                continue
+            spread_candidates.append((edge, quote, selected_team))
+    actionable_spreads = [item for item in spread_candidates if item[0] >= 1.5]
+    if actionable_spreads:
+        spread_edge, spread_quote, selected_team = max(actionable_spreads, key=lambda item: item[0])
+        spread_edge = round(spread_edge, 1)
+        spread_recommendation = (
+            f"{selected_team} to cover {_number(spread_quote.get('point')):+g} "
+            f"({spread_edge:+.1f}-point model edge)"
+        )
+    elif spread_candidates:
+        spread_edge, spread_quote, _selected_team = max(spread_candidates, key=lambda item: abs(item[0]))
+        spread_edge = round(spread_edge, 1)
+        spread_recommendation = "No spread edge — no exact quote supports a side with at least a 1.5-point edge."
     total_edge = None
     total_recommendation = "No statistical total recommendation — verified total quote or scoring projection unavailable."
-    if total_quote and projected_total is not None:
-        line = _number(total_quote.get("point"))
-        if line is not None:
-            total_edge = round(projected_total - line, 1)
+    if projected_total is not None:
+        total_candidates = []
+        for quote in total_quotes:
+            line = _number(quote.get("point"))
+            side = str(quote.get("side") or "").casefold()
+            if line is None or side not in {"over", "under"}:
+                continue
+            edge = projected_total - line if side == "over" else line - projected_total
+            total_candidates.append((edge, quote, side))
+        actionable_totals = [item for item in total_candidates if item[0] >= 1.5]
+        if actionable_totals:
+            total_edge, total_quote, side = max(actionable_totals, key=lambda item: item[0])
+            total_edge = round(total_edge, 1)
             total_recommendation = (
-                f"Over {line:g} ({total_edge:.1f}-point model edge)"
-                if total_edge >= 1.5 else
-                f"Under {line:g} ({abs(total_edge):.1f}-point model edge; model total is below the line)"
-                if total_edge <= -1.5 else
-                "No total edge — model is within 1.5 points of the market"
+                f"{side.title()} {_number(total_quote.get('point')):g} "
+                f"({total_edge:.1f}-point model edge)"
             )
+        elif total_candidates:
+            total_edge, total_quote, _side = max(total_candidates, key=lambda item: abs(item[0]))
+            total_edge = round(total_edge, 1)
+            total_recommendation = "No total edge — no exact quote supports a side with at least a 1.5-point edge."
+
+    # Free-tier scope permits at most one actionable deterministic game-level
+    # recommendation. Keep the comparison data, but suppress the weaker pick.
+    spread_actionable = spread_quote is not None and spread_edge is not None and abs(spread_edge) >= 1.5 and "No spread edge" not in spread_recommendation
+    total_actionable = total_quote is not None and total_edge is not None and abs(total_edge) >= 1.5 and "No total edge" not in total_recommendation
+    if spread_actionable and total_actionable:
+        if abs(spread_edge) >= abs(total_edge):
+            total_recommendation = "Comparison only — spread has the stronger verified statistical edge."
+        else:
+            spread_recommendation = "Comparison only — total has the stronger verified statistical edge."
 
     return {
         "methodology": (
