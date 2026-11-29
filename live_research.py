@@ -1046,7 +1046,10 @@ def _confirmed_starting_qb_news(
         ), "")
         opponent_tokens = [str(opponent_name or "").strip()]
         if opponent_tokens[0]:
-            opponent_tokens.append(opponent_tokens[0].split()[-1])
+            opponent_parts = opponent_tokens[0].split()
+            opponent_tokens.append(opponent_parts[-1])
+            if len(opponent_parts) > 1:
+                opponent_tokens.append(" ".join(opponent_parts[:-1]))
         opponent_mentioned = any(
             token and re.search(
                 r"\b(?:against|vs\.?|versus|at)\s+(?:the\s+)?"
