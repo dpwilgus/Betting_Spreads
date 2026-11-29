@@ -678,7 +678,7 @@ class LiveResearchTests(unittest.TestCase):
             item.get("player") == "Veteran QB" for item in result["injury_statuses"]
         ))
         self.assertIn("CONFIRMED STARTING QB ROLE", result["research_text"])
-        self.assertIn("Veteran QB to start Sunday", result["research_text"])
+        self.assertIn("Veteran QB will start against Home this Sunday", result["research_text"])
         self.assertNotIn("Older status", result["research_text"])
         self.assertIn("https://example.test/qb-news", [source["url"] for source in result["sources"]])
 
