@@ -1031,7 +1031,7 @@ def _confirmed_starting_qb_news(
         if not re.search(re.escape(player_name), text, flags=re.I):
             continue
         if re.search(
-            r"\b(?:will start|to start|named (?:the )?starter|named .*starting quarterback|starting quarterback|starting QB|start Sunday|start this week)\b",
+            r"\b(?:will start|to start|set to start|expected to start|will be starting|named (?:the )?starter|named .*starting quarterback|starting quarterback|starting QB|start Sunday|start this week)\b",
             text,
             flags=re.I,
         ):
@@ -1711,6 +1711,11 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             str(roster_by_id[athlete_id].get("name") or "")
                             for athlete_id in depth_qb_ids if athlete_id in roster_by_id
                         ]
+                        if not depth_qb_names:
+                            depth_qb_names = [
+                                player["name"] for player in _extract_roster_players(depth_chart)
+                                if player.get("position") == "QB"
+                            ]
                         if depth_qb_names:
                             sections.append(
                                 f"ESPN OFFENSIVE DEPTH CHART QUARTERBACKS — {team_name}: "
@@ -1873,6 +1878,12 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         and str(item.get("player", "")).casefold() == player_name.casefold()
                     ]
                     if not matching_reports:
+                        confirmed_starting_qbs[team_name] = player_name
+                        news_sections.append(
+                            f"CONFIRMED STARTING QB ROLE — {team_name}: {player_name} "
+                            f"named to start in dated team news ({confirmation['published']}): "
+                            f"{confirmation['headline']}."
+                        )
                         continue
                     news_date = confirmation["published"][:10]
                     superseded_reports = [
