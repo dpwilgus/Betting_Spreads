@@ -59,6 +59,8 @@ def _bounded_research_text(
                 or upper.startswith("THE ODDS API VERIFIED FULL-GAME SPORTSBOOK MARKETS")):
             priority = -1
         elif (upper.startswith("HEADER") or upper.startswith("INJURIES:")
+                or upper.startswith("RESEARCH SOURCE INDEX")
+                or upper.startswith("ESPN OFFENSIVE DEPTH CHART QUARTERBACKS")
                 or upper.startswith("ODDS API MARKET DISCOVERY")
                 or upper.startswith("THE ODDS API VERIFIED FULL-GAME")
                 or upper.startswith("THE ODDS API VERIFIED PLAYER-PROP")
@@ -167,7 +169,7 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
                 "type": "object", "additionalProperties": False,
                 "properties": {
                     "rank": {"type": "integer"},
-                    "market_type": {"type": "string", "enum": ["Player Prop", "Game Prop"]},
+                    "market_type": {"type": "string", "enum": ["Player Prop"]},
                     "player_or_team": {"type": "string"},
                     "bet_description": {"type": "string"},
                     "market_line": {"type": "string"},
@@ -1253,98 +1255,20 @@ def _separate_unverified_player_props(
     data: dict[str, Any],
     research: dict[str, Any],
 ) -> list[str]:
-    """Keep only exact sportsbook-matched player props in actionable/sneaky sections."""
+    """Retain only player props matching an exact sportsbook quote."""
     verified_quotes = research.get("verified_player_prop_markets", [])
     verified_quotes = verified_quotes if isinstance(verified_quotes, list) else []
     gaps = []
-    model_only = []
-
-    def quote_has_same_market_different_point(pick: dict[str, Any], quote: dict[str, Any]) -> bool:
-        if _normalize_name(str(pick.get("player_or_team") or "")) != _normalize_name(str(quote.get("player") or "")):
-            return False
-        expected_key = _expected_market_key(str(pick.get("bet_description") or ""))
-        if not expected_key or str(quote.get("market_key") or "") != expected_key:
-            return False
-        if expected_key in {"player_anytime_td", "player_1st_td"}:
-            return False
-        description = " ".join((
-            str(pick.get("bet_description") or ""),
-            str(pick.get("play_threshold") or ""),
-        ))
-        pick_match = re.search(r"\b(over|under)\s*(-?\d+(?:\.\d+)?)", description, re.I)
-        quote_point = quote.get("point")
-        if quote_point in (None, ""):
-            quote_match = re.search(r"\b(over|under)\s*(-?\d+(?:\.\d+)?)", str(quote.get("line") or ""), re.I)
-            if quote_match:
-                quote_point = quote_match.group(2)
-        if not pick_match or quote_point in (None, ""):
-            return False
-        try:
-            return abs(float(pick_match.group(2)) - float(quote_point)) >= 0.0001
-        except (TypeError, ValueError):
-            return False
-
-
-    def match_quote(pick: dict[str, Any]) -> dict[str, Any] | None:
-        return _best_matching_quote(pick, verified_quotes)
-
-    def mismatched_line_quote(pick: dict[str, Any]) -> dict[str, Any] | None:
-        return next((
-            quote for quote in verified_quotes
-            if isinstance(quote, dict)
-            and quote_has_same_market_different_point(pick, quote)
-            and quote.get("line") not in (None, "")
-            and quote.get("price") not in (None, "")
-            and quote.get("sportsbook") and quote.get("source_url")
-            and quote.get("retrieved_at")
-            and not _quote_matches_pick(pick, quote)
-        ), None)
-
     actionable = []
     for pick in data.get("picks", []):
-        if pick.get("market_type") != "Player Prop":
-            actionable.append(pick)
+        if not isinstance(pick, dict) or pick.get("market_type") != "Player Prop":
+            gaps.append("Removed a non-player recommendation: this section accepts verified player props only.")
             continue
-        matched = match_quote(pick)
-        if matched:
-            pick["market_line"] = (
-                f"{matched['line']} ({matched['price']}) — {matched['sportsbook']}"
-            )
-            pick["market_source"] = matched["source_url"]
-            pick["market_retrieved_at"] = matched["retrieved_at"]
-            actionable.append(pick)
-        else:
-            mismatched = mismatched_line_quote(pick)
-            if mismatched:
-                quoted_point = mismatched.get("point")
-                quoted_side = str(mismatched.get("side") or "").strip()
-                quoted_line = (
-                    f"{quoted_point} ({quoted_side})"
-                    if quoted_point not in (None, "") and quoted_side
-                    else mismatched.get("line")
-                )
-                gaps.append(
-                    f"Removed {pick.get('player_or_team')} {pick.get('bet_description')}: the sportsbook offers {quoted_line} at {mismatched.get('sportsbook')}, not the model's threshold; the line was not silently changed."
-                )
-                continue
-            pick["market_line"] = "NOT VERIFIED — MODEL THRESHOLD ONLY"
-            model_only.append(pick)
-            gaps.append(
-                f"{pick.get('player_or_team')} {pick.get('bet_description')}: exact player market, side and line were not verified; moved to model-only leans."
-            )
-    data["picks"] = actionable
-    data["model_only_picks"] = model_only
-
-    retained_sneaky = []
-    for pick in data.get("sneaky_props", []):
-        if pick.get("market_type") != "Player Prop":
-            retained_sneaky.append(pick)
-            continue
-        matched = match_quote(pick)
+        matched = _best_matching_quote(pick, verified_quotes)
         if not matched:
             gaps.append(
-                f"Removed unverified sneaky player prop for {pick.get('player_or_team')}: "
-                "no exact sportsbook market, side, line and price were found."
+                f"Removed {pick.get('player_or_team')} {pick.get('bet_description')}: "
+                "no exact player, market, side, point, price and sportsbook quote was verified."
             )
             continue
         pick["market_line"] = (
@@ -1352,8 +1276,55 @@ def _separate_unverified_player_props(
         )
         pick["market_source"] = matched["source_url"]
         pick["market_retrieved_at"] = matched["retrieved_at"]
-        retained_sneaky.append(pick)
-    data["sneaky_props"] = retained_sneaky
+        actionable.append(pick)
+    data["picks"] = actionable
+    data.pop("model_only_picks", None)
+    data.pop("sneaky_props", None)
+    return gaps
+
+
+def _verify_touchdown_scorers(
+    data: dict[str, Any],
+    research: dict[str, Any],
+) -> list[str]:
+    """Keep TD recommendations only when an anytime-TD sportsbook quote exists."""
+    quotes = research.get("verified_player_prop_markets", [])
+    quotes = [
+        quote for quote in quotes
+        if isinstance(quote, dict)
+        and quote.get("market_key") == "player_anytime_td"
+        and str(quote.get("side") or quote.get("line") or "").strip().casefold() in {"yes", "over"}
+        and quote.get("price") not in (None, "")
+        and quote.get("sportsbook") and quote.get("source_url")
+        and quote.get("retrieved_at")
+    ] if isinstance(quotes, list) else []
+    retained = []
+    gaps = []
+    for scorer in data.get("touchdown_scorers", []):
+        name = _normalize_name(str(scorer.get("player") or ""))
+        matching = [
+            quote for quote in quotes
+            if _normalize_name(str(quote.get("player") or "")) == name
+        ]
+        if not matching:
+            gaps.append(
+                f"Removed {scorer.get('player')}: no verified anytime-touchdown sportsbook quote was supplied."
+            )
+            continue
+        quote = max(
+            matching,
+            key=lambda item: (
+                float(str(item.get("price") or "0").replace("+", "")),
+                str(item.get("retrieved_at") or ""),
+            ),
+        )
+        scorer["market_line"] = (
+            f"Anytime TD {quote.get('line')} ({quote.get('price')}) — {quote.get('sportsbook')}"
+        )
+        scorer["market_source"] = quote["source_url"]
+        scorer["market_retrieved_at"] = quote["retrieved_at"]
+        retained.append(scorer)
+    data["touchdown_scorers"] = retained
     return gaps
 
 
@@ -1997,13 +1968,12 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "Return JSON only with summary, game_script, picks, exactly three touchdown_scorers, "
         "injury_impact and data_gaps. Include all schema fields. "
         f"Only these teams: {team_names[0]} and {team_names[1]}. "
-        "The primary objective is to identify the strongest VERIFIED PLAYER PROPS from the "
-        "supplied Odds API quotes. Evaluate the full quoted candidate pool before considering "
-        "game-level bets. Return exactly five ranked opportunities, prioritizing verified player props. "
-        "Include at most one full-game game-level recommendation when it ranks among the strongest options. "
-        "If later-ranked opportunities are weaker, lower confidence and mark data quality Limited. "
-        "Never invent statistics, lines, or sources to fill the list. Every selected player prop "
-        "must match an exact supplied player, market, side, point, price and sportsbook quote. "
+        "Return exactly five ranked PLAYER PROPS. Every one of the five must match an exact supplied "
+        "Odds API player, market, side, point, price and sportsbook quote. Do not return game-level bets, "
+        "moneylines, spreads, totals, model-only leans, or unverified props in this section. "
+        "Return exactly three anytime-touchdown candidates, and select only players whose exact names "
+        "also appear in a supplied verified player_anytime_td YES quote. Do not use a TD probability "
+        "as a substitute for a sportsbook market. Never invent statistics, lines, prices or sources. "
         "For Over/Under props, begin bet_description with the exact side and numeric line "
         "(for example, 'Over 50.5 rushing yards'); do not paraphrase or round the point. "
         "If no quoted prop has a defensible edge, say so explicitly; never invent or approximate "
@@ -2087,6 +2057,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     )
     prop_gaps = _filter_player_props_by_usage(data, player_usage)
     td_gaps = _filter_td_scorers_by_usage(data, player_usage)
+    td_market_gaps = _verify_touchdown_scorers(data, research)
     news_evidence_text = "\n".join(
         line for line in str(research.get("research_text", "")).splitlines()
         if "ESPN RECENT TEAM NEWS" in line or "ADAM SCHEFTER PRIORITY NEWS" in line
@@ -2101,38 +2072,44 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     game_market_gaps.extend(_filter_free_tier_game_picks(data))
     contradiction_gaps = _remove_contradictory_period_game_picks(data, team_names)
     quality_gaps = (
-        injury_gaps + prop_gaps + td_gaps + impact_gaps
+        injury_gaps + prop_gaps + td_gaps + td_market_gaps + impact_gaps
         + market_gaps + game_market_gaps + contradiction_gaps
     )
     if quality_gaps:
         existing_gaps = data.setdefault("data_gaps", [])
         existing_gaps.extend(quality_gaps[:max(0, 4 - len(existing_gaps))])
-    picks, removed_correlated = _deduplicate_correlated_game_picks(
-        data.get("picks", []), team_names
-    )
+    picks = [
+        pick for pick in data.get("picks", [])
+        if isinstance(pick, dict)
+        and pick.get("market_type") == "Player Prop"
+        and str(pick.get("market_line") or "").startswith(("Over ", "Under ", "Yes", "No"))
+        and "NOT VERIFIED" not in str(pick.get("market_line") or "")
+    ]
     data["picks"] = picks
-    if len(picks) < 5:
+    verified_td_count = len(data.get("touchdown_scorers", []))
+    if len(picks) < 5 or verified_td_count < 3:
         data["analysis_quality_status"] = "DEGRADED"
         shortfall = (
-            f"QUALITY SHORTFALL: Only {len(picks)} of 5 betting opportunities survived independent quote, "
-            "availability, usage, period-market, and correlation checks. Rejected picks were not restored; "
-            "treat this matchup as a limited slate."
+            f"QUALITY SHORTFALL: {len(picks)}/5 verified player props and "
+            f"{verified_td_count}/3 verified anytime-TD props survived quote, availability and usage checks. "
+            "No model-only or unverified recommendations were substituted."
         )
         data.setdefault("data_gaps", []).insert(0, shortfall)
         data["data_gaps"] = list(dict.fromkeys(data["data_gaps"]))[:4]
     else:
         data["analysis_quality_status"] = "COMPLETE"
-    if removed_correlated:
-        data.setdefault("data_gaps", []).append(
-            "Overlapping same-team moneyline/spread recommendations were deduplicated; only the higher-confidence option was retained."
-        )
+    if len(picks) >= 5 and verified_td_count >= 3:
+        data["analysis_quality_status"] = "COMPLETE"
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 16
+    data["analysis_version"] = 17
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
+    data["team_statistics"] = research.get("team_statistics", {})
+    data["roster_quarterbacks_by_team"] = research.get("roster_quarterbacks_by_team", {})
+    data["confirmed_starting_qbs"] = research.get("confirmed_starting_qbs", {})
     data["researched_player_evidence"] = player_usage
     data["sources"] = list(research.get("sources", []))
     data["independent_research"] = original_research
