@@ -1113,6 +1113,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     injury_statuses: list[dict[str, Any]] = []
     rosters: dict[str, list[str]] = {}
     verified_game_markets: list[dict[str, Any]] = []
+    team_statistics: dict[str, Any] = {}
 
     if not event_id:
         sections.append("No ESPN event ID was supplied; only scoreboard context is available.")
@@ -1243,6 +1244,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                 )
                 try:
                     compact_team_data = _team_statistics(team_id)
+                    team_statistics[team_name] = compact_team_data
                     team_stat_sections.append(
                         f"ESPN CURRENT-SEASON TEAM STATISTICS — {team_name}: "
                         + json.dumps(
@@ -1287,12 +1289,26 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
             seen.add(source["url"])
             unique.append(source)
 
+    # Put the source index in the model context as well as the workbook.
+    # This makes the provenance of each ESPN/news/stat feed explicit.
+    sections.append(
+        "RESEARCH SOURCE INDEX (use only these supplied URLs; do not invent citations):\n"
+        + "\n".join(
+            f"- {source.get('title', 'ESPN source')}: {source.get('url', '')}"
+            for source in unique if source.get("url")
+        )
+    )
+
     return {
         "research_text": "\n\n".join(sections),
         "sources": unique,
         "rosters": rosters,
         "injury_statuses": injury_statuses,
         "verified_game_markets": verified_game_markets,
+        "selected_player_candidates": selected_player_candidates,
+        "roster_quarterbacks_by_team": roster_quarterbacks_by_team,
+        "confirmed_starting_qbs": confirmed_starting_qbs,
+        "team_statistics": team_statistics,
     }
 
     """Fetch one player's current-season game log; shared across matchup sheets."""
@@ -1543,6 +1559,21 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             }
                             for player in selected_players
                         ]
+                        depth_qb_ids = _extract_depth_chart_ids(depth_chart).get("QB", [])
+                        roster_by_id = {str(player.get("id")): player for player in roster_players}
+                        depth_qb_names = [
+                            str(roster_by_id[athlete_id].get("name") or "")
+                            for athlete_id in depth_qb_ids if athlete_id in roster_by_id
+                        ]
+                        if depth_qb_names:
+                            sections.append(
+                                f"ESPN OFFENSIVE DEPTH CHART QUARTERBACKS — {team_name}: "
+                                + "; ".join(
+                                    f"QB{index}: {name}" for index, name in enumerate(depth_qb_names, 1)
+                                )
+                                + ". Treat QB1 as the current depth-chart leader unless newer dated team news "
+                                "explicitly confirms a different starter."
+                            )
                         player_records = []
                         for player in selected_players:
                             gamelog_url = (
