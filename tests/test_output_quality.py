@@ -542,8 +542,8 @@ class OutputQualityRuleTests(unittest.TestCase):
         self.assertEqual(sheet.cell(verified_header, 4).value, "Player Stat Avg/G (Season / Last 3)")
         self.assertEqual(sheet.cell(verified_header + 1, 4).value, "Rushing yards: 52.4 season / 48.0 last 3")
         td_header = row_by_title["ANYTIME TOUCHDOWN SCORERS"] + 1
-        self.assertIn("Offensive TDs/G", sheet.cell(td_header, 6).value)
-        self.assertEqual(sheet.cell(td_header + 1, 6).value, "Offensive TDs: 0.8 season / 1.0 last 3")
+        self.assertIn("Offensive TDs/G", sheet.cell(td_header, 7).value)
+        self.assertEqual(sheet.cell(td_header + 1, 7).value, "Offensive TDs: 0.8 season / 1.0 last 3")
         self.assertNotIn("SNEAKY PROPS & LADDER OPPORTUNITIES", row_by_title)
         self.assertNotIn("UNDERDOG / UPSET WATCH", row_by_title)
         injuries = row_by_title["INJURY / NEWS IMPACT ANALYSIS"]
