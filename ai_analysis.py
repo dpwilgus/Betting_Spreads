@@ -1122,12 +1122,25 @@ def _filter_injury_impacts(
         if impact_type == "Injury":
             if player_usage is not None:
                 injured_usage = player_usage.get(injured_player_key)
-                if not injured_usage or not (
-                    _is_material_offensive_absence(injured_player, player_usage)
-                    or _is_key_defensive_absence(impact, player_usage)
-                ):
+                injured_position = str((injured_usage or {}).get("position") or "").upper()
+                defensive_positions = {"LB", "ILB", "OLB", "DE", "EDGE", "DT", "NT", "CB", "S", "FS", "SS"}
+                if not injured_usage:
                     gaps.append(
                         f"Removed injury impact for {injured_player}: no starter-level workload or key defensive production was established."
+                    )
+                    continue
+                if injured_position in defensive_positions:
+                    if not _is_key_defensive_absence(impact, player_usage):
+                        reason = (
+                            "only key defensive stars may remain as unit-level injury entries."
+                            if unit_impact else
+                            "no key defensive production was established for this individual impact."
+                        )
+                        gaps.append(f"Removed injury impact for {injured_player}: {reason}")
+                        continue
+                elif not _is_material_offensive_absence(injured_player, player_usage):
+                    gaps.append(
+                        f"Removed injury impact for {injured_player}: no starter-level workload was established."
                     )
                     continue
             if report is None:
