@@ -121,6 +121,12 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertEqual(len(analysis["picks"]), 1)
         self.assertEqual(len(analysis["touchdown_scorers"]), 1)
 
+    def test_schema_allows_shorter_evidence_limited_arrays(self):
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["picks"]["minItems"], 0)
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["picks"]["maxItems"], 5)
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["touchdown_scorers"]["minItems"], 0)
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["touchdown_scorers"]["maxItems"], 3)
+
     def test_provider_specific_research_budget_is_respected(self):
         research = (
             "HEADER: current game\n\n"
