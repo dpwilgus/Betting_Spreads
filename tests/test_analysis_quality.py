@@ -145,7 +145,7 @@ class AnalysisQualityTests(unittest.TestCase):
         ]}
         _separate_unverified_player_props(data, research)
         self.assertEqual(data["picks"], [])
-        self.assertEqual(len(data["model_only_picks"]), 1)
+        self.assertEqual(data["model_only_picks"], [])
 
     def test_exact_player_prop_quote_remains_verified(self):
         data = {"picks": [self._prop_pick("89.5")], "sneaky_props": []}
