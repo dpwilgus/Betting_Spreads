@@ -1299,11 +1299,45 @@ def _quote_matches_pick(pick: dict[str, Any], quote: dict[str, Any]) -> bool:
     return pick_match.group(1).casefold() == quote_side and same_point
 
 
+_PARTIAL_PERIOD_QUALIFIER = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"(?:1st|2nd|3rd|4th|first|second|third|fourth)[- ]?(?:half|quarter|qtr)"
+    r"|(?:[1-4]q|q[1-4]|[1-2]h|h[1-2])"
+    r")(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def _has_partial_period_qualifier(pick: dict[str, Any]) -> bool:
+    text = " ".join(
+        str(pick.get(field) or "")
+        for field in ("bet_description", "play_threshold", "market_line")
+    )
+    return bool(_PARTIAL_PERIOD_QUALIFIER.search(text))
+
+
+def _filter_partial_period_player_props(data: dict[str, Any]) -> list[str]:
+    """Reject period-specific player props before a full-game quote can be attached."""
+    retained = []
+    gaps = []
+    for pick in data.get("picks", []):
+        if isinstance(pick, dict) and pick.get("market_type") == "Player Prop" and _has_partial_period_qualifier(pick):
+            gaps.append(
+                f"Removed partial-period player prop {pick.get('bet_description')}: only full-game player markets are supported."
+            )
+            continue
+        retained.append(pick)
+    data["picks"] = retained
+    return gaps
+
+
 def _best_matching_quote(
     pick: dict[str, Any],
     quotes: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
     """Select the best available price for the exact player, market, side and point."""
+    if _has_partial_period_qualifier(pick):
+        return None
     matches = [
         quote for quote in quotes
         if isinstance(quote, dict)
@@ -2186,13 +2220,15 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     def validator(result: dict[str, Any]) -> None:
         _validate_analysis(
             result, rosters=rosters, team_names=team_names,
-            require_exact_counts=True,
+            require_exact_counts=False,
         )
         if require_verified_prop_quotes:
             matched_keys = []
             for pick in result.get("picks", []):
                 if not isinstance(pick, dict) or pick.get("market_type") != "Player Prop":
                     raise RuntimeError("All five recommendations must be player props, not game-level bets.")
+                if _has_partial_period_qualifier(pick):
+                    raise RuntimeError("Period-specific player props are unsupported; use full-game markets only.")
                 quote = _best_matching_quote(pick, verified_quotes)
                 if not quote:
                     raise RuntimeError(
@@ -2267,6 +2303,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     injury_gaps = _apply_independent_injury_statuses(
         data, research.get("injury_statuses", [])
     )
+    period_prop_gaps = _filter_partial_period_player_props(data)
     prop_gaps = _filter_player_props_by_usage(data, player_usage)
     td_market_gaps = _verify_touchdown_scorers(data, research)
     td_gaps = _filter_td_scorers_by_usage(data, player_usage)
@@ -2284,7 +2321,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     game_market_gaps.extend(_filter_free_tier_game_picks(data))
     contradiction_gaps = _remove_contradictory_period_game_picks(data, team_names)
     quality_gaps = (
-        injury_gaps + prop_gaps + td_gaps + td_market_gaps + impact_gaps
+        injury_gaps + period_prop_gaps + prop_gaps + td_gaps + td_market_gaps + impact_gaps
         + market_gaps + game_market_gaps + contradiction_gaps
     )
     if quality_gaps:
