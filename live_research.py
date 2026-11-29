@@ -1356,6 +1356,109 @@ def _team_statistics(team_id: str) -> dict[str, Any]:
     return _compact_team_stats(_get_json(endpoint_url, timeout=15))
 
 
+@lru_cache(maxsize=32)
+def _team_schedule(team_id: str, season: int) -> dict[str, Any]:
+    """Fetch the team's season schedule for recent completed-game scoring form."""
+    url = (
+        "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+        f"teams/{team_id}/schedule?season={season}&seasontype=2"
+    )
+    return _get_json(url, timeout=20)
+
+
+@lru_cache(maxsize=32)
+def _team_ats_record(team_id: str, season: int) -> dict[str, Any]:
+    """Fetch ESPN's season against-the-spread record feed for one team."""
+    url = (
+        "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+        f"seasons/{season}/types/2/teams/{team_id}/ats?limit=100"
+    )
+    return _get_json(url, timeout=20)
+
+
+def _extract_recent_team_results(
+    payload: dict[str, Any],
+    team_id: str,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Extract recent completed scores from ESPN's team schedule response."""
+    events = payload.get("events") or payload.get("items") or []
+    results = []
+    for event in events if isinstance(events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        competitions = event.get("competitions") or []
+        competition = competitions[0] if competitions and isinstance(competitions[0], dict) else {}
+        competitors = competition.get("competitors") or []
+        own = next((
+            item for item in competitors
+            if isinstance(item, dict)
+            and str((item.get("team") or {}).get("id") or item.get("id") or "") == str(team_id)
+        ), None)
+        if not own or len(competitors) < 2:
+            continue
+        status = (
+            competition.get("status", {}).get("type", {}).get("state")
+            or event.get("status", {}).get("type", {}).get("state")
+            or ""
+        )
+        if status not in {"post"} and not (
+            competition.get("status", {}).get("type", {}).get("completed")
+            or event.get("status", {}).get("type", {}).get("completed")
+        ):
+            continue
+        opponent = next((item for item in competitors if item is not own), None)
+        if not opponent:
+            continue
+        try:
+            team_score = float(str(own.get("score", "")).replace(",", ""))
+            opponent_score = float(str(opponent.get("score", "")).replace(",", ""))
+        except (TypeError, ValueError):
+            continue
+        opponent_team = opponent.get("team") or {}
+        team = own.get("team") or {}
+        results.append({
+            "date": str(competition.get("date") or event.get("date") or ""),
+            "opponent": opponent_team.get("displayName") or opponent_team.get("name") or "Unknown",
+            "team_score": team_score,
+            "opponent_score": opponent_score,
+            "home_away": own.get("homeAway", ""),
+            "result": "W" if team_score > opponent_score else "L" if team_score < opponent_score else "T",
+        })
+    results.sort(key=lambda item: item.get("date", ""), reverse=True)
+    return results[:max(1, int(limit))]
+
+
+def _extract_ats_summaries(payload: Any) -> list[dict[str, str]]:
+    """Collect labeled W-L-P/ATS summaries from ESPN's nested record payload."""
+    found: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    record_pattern = re.compile(r"\b\d+\s*[-–]\s*\d+(?:\s*[-–]\s*\d+)?\b")
+
+    def walk(value: Any, path: str = "") -> None:
+        if isinstance(value, dict):
+            label = str(
+                value.get("name") or value.get("displayName")
+                or value.get("type") or value.get("label") or path
+            )
+            for key in ("summary", "displayValue", "record", "value"):
+                candidate = value.get(key)
+                if isinstance(candidate, str) and record_pattern.search(candidate):
+                    item = (label[:100], candidate[:100])
+                    if item not in seen:
+                        seen.add(item)
+                        found.append({"label": item[0], "record": item[1]})
+            for key, child in value.items():
+                if key != "$ref":
+                    walk(child, f"{path}.{key}" if path else key)
+        elif isinstance(value, list):
+            for index, child in enumerate(value[:40]):
+                walk(child, f"{path}[{index}]")
+
+    walk(payload)
+    return found[:20]
+
+
 def reset_research_cache() -> None:
     """Clear per-slate ESPN caches so a later run never reuses stale data."""
     _team_statistics.cache_clear()
