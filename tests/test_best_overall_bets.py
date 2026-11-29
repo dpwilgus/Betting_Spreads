@@ -4,7 +4,7 @@ from main import _best_overall_bets
 
 
 class BestOverallBetsTests(unittest.TestCase):
-    def test_ranks_recommendations_across_games_and_bet_types(self):
+    def test_ranks_verified_player_props_across_games(self):
         games = [
             {"Away Team": "Away A", "Home Team": "Home A", "Game Date (ET)": "Sunday"},
             {"Away Team": "Away B", "Home Team": "Home B", "Game Date (ET)": "Monday"},
@@ -15,6 +15,7 @@ class BestOverallBetsTests(unittest.TestCase):
                 "player_or_team": "Player A",
                 "bet_description": "Anytime Touchdown",
                 "market_line": "Yes (+150) — FanDuel",
+                "market_source": "https://sportsbook.example/player-a",
                 "play_threshold": "Anytime",
                 "estimated_hit_probability": 48,
                 "confidence": 8,
@@ -23,11 +24,12 @@ class BestOverallBetsTests(unittest.TestCase):
                 "risk_factors": "Team may spread scoring",
             }]},
             {"picks": [{
-                "market_type": "Game Prop",
-                "player_or_team": "Home B",
-                "bet_description": "Home B -2.5",
-                "market_line": "-2.5",
-                "play_threshold": "-2.5",
+                "market_type": "Player Prop",
+                "player_or_team": "Player B",
+                "bet_description": "Over 50.5 receiving yards",
+                "market_line": "Over 50.5 (-110) — DraftKings",
+                "market_source": "https://sportsbook.example/player-b",
+                "play_threshold": "Over 50.5",
                 "estimated_hit_probability": 55,
                 "confidence": 9,
                 "data_quality": "Moderate",
@@ -39,8 +41,8 @@ class BestOverallBetsTests(unittest.TestCase):
         ranked = _best_overall_bets(games, analyses)
 
         self.assertEqual(len(ranked), 2)
-        self.assertEqual(ranked[0]["player_or_team"], "Home B")
-        self.assertEqual(ranked[0]["verification"], "Confirm current sportsbook line")
+        self.assertEqual(ranked[0]["player_or_team"], "Player B")
+        self.assertEqual(ranked[0]["verification"], "Sportsbook quote verified")
         self.assertEqual(ranked[1]["player_or_team"], "Player A")
         self.assertEqual(ranked[1]["verification"], "Sportsbook quote verified")
         self.assertEqual([item["rank"] for item in ranked], [1, 2])
@@ -48,10 +50,11 @@ class BestOverallBetsTests(unittest.TestCase):
     def test_shortlist_is_capped_at_ten(self):
         games = [{"Away Team": "Away", "Home Team": "Home"}]
         picks = [{
-            "market_type": "Game Prop",
-            "player_or_team": f"Team {i}",
-            "bet_description": f"Bet {i}",
-            "market_line": "Not verified",
+            "market_type": "Player Prop",
+            "player_or_team": f"Player {i}",
+            "bet_description": f"Over {i + 10}.5 receiving yards",
+            "market_line": f"Over {i + 10}.5 (-110) — DraftKings",
+            "market_source": f"https://sportsbook.example/player-{i}",
             "estimated_hit_probability": 50,
             "confidence": 5,
             "data_quality": "Moderate",
