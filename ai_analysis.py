@@ -2316,7 +2316,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 18
+    data["analysis_version"] = 19
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
