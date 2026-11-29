@@ -9,6 +9,8 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
 
@@ -1273,6 +1275,47 @@ def _compact_injury_prompt_reports(
     return compact
 
 
+def _collect_independent_news(team_names: list[str], max_items: int = 8) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Fetch current matchup/team reporting through Google News RSS, independent of ESPN."""
+    query = " OR ".join(f'"{name}"' for name in team_names if name)
+    if not query:
+        return [], []
+    search_terms = [
+        f"({query}) NFL injury practice report starters",
+        f"({query}) NFL offensive coordinator player usage matchup",
+    ]
+    articles: list[dict[str, str]] = []
+    sources: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for term in search_terms:
+        url = "https://news.google.com/rss/search?q=" + urllib.parse.quote(term + " when:7d") + "&hl=en-US&gl=US&ceid=US:en"
+        try:
+            request = urllib.request.Request(url, headers=HEADERS)
+            context = ssl.create_default_context(cafile=certifi.where())
+            with urllib.request.urlopen(request, timeout=12, context=context) as response:
+                payload = response.read()
+            root = ET.fromstring(payload)
+            for item in root.findall("./channel/item"):
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                published = (item.findtext("pubDate") or "").strip()
+                description = re.sub(r"<[^>]+>", " ", item.findtext("description") or "")
+                description = re.sub(r"\s+", " ", description).strip()
+                if not title or not link or link in seen_urls:
+                    continue
+                seen_urls.add(link)
+                articles.append({
+                    "title": title[:240], "url": link,
+                    "published": published[:100], "summary": description[:500],
+                })
+                sources.append({"title": title[:180], "url": link})
+                if len(articles) >= max_items:
+                    return articles, sources
+        except Exception:
+            continue
+    return articles, sources
+
+
 def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     event_id = str(game.get("event_id", "")).strip()
     retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -1826,6 +1869,26 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
 
         except Exception as exc:
             sections.append(f"ESPN game-summary request failed: {exc}")
+
+    # Independent reporting supplements structured ESPN data. Keep articles tied
+    # to the two teams and recent news; never use generic player/roster lists.
+    team_names_for_news = [
+        str(game.get("Away Team") or ""), str(game.get("Home Team") or "")
+    ]
+    independent_articles, independent_sources = _collect_independent_news(team_names_for_news)
+    if independent_articles:
+        news_sections.append(
+            "INDEPENDENT NFL NEWS AND MATCHUP REPORTING (Google News RSS; articles linked below):\n"
+            + "\n".join(
+                f"- {item['title']} | Published: {item['published']} | {item['summary']} | URL: {item['url']}"
+                for item in independent_articles
+            )
+        )
+        sources.extend(independent_sources)
+    else:
+        news_sections.append(
+            "Independent news search returned no recent matchup/team articles; do not invent news context."
+        )
 
     # Player usage is essential for prop/TD evaluation. Keep it ahead of injury
     # context so prompt trimming cannot silently remove one team's game logs.
