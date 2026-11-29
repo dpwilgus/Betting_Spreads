@@ -2127,6 +2127,19 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
                 matched_keys.append(prop_quote_key(quote))
             if len(set(matched_keys)) != 5:
                 raise RuntimeError("The five player props must be five distinct verified market selections.")
+            if len(player_usage) >= 5:
+                usage_check = {
+                    "picks": [dict(pick) for pick in result.get("picks", [])],
+                    "touchdown_scorers": [],
+                }
+                _apply_independent_injury_statuses(
+                    usage_check, research.get("injury_statuses", [])
+                )
+                _filter_player_props_by_usage(usage_check, player_usage)
+                if len(usage_check["picks"]) < 5:
+                    raise RuntimeError(
+                        "Fewer than five selected props survive independent ESPN usage and injury checks."
+                    )
         if require_verified_td_quotes:
             scorer_names = [
                 _normalize_name(str(scorer.get("player") or ""))
@@ -2139,6 +2152,21 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
                     "All three touchdown recommendations must be distinct players with supplied "
                     "verified anytime-TD YES quotes."
                 )
+            if len(player_usage) >= 3:
+                td_check = {
+                    "picks": [],
+                    "touchdown_scorers": [
+                        dict(scorer) for scorer in result.get("touchdown_scorers", [])
+                    ],
+                }
+                _apply_independent_injury_statuses(
+                    td_check, research.get("injury_statuses", [])
+                )
+                _filter_td_scorers_by_usage(td_check, player_usage)
+                if len(td_check["touchdown_scorers"]) < 3:
+                    raise RuntimeError(
+                        "Fewer than three touchdown candidates survive independent ESPN usage and injury checks."
+                    )
     provider_results, provider_failures, configured_provider_names = generate_json_ensemble(
         instructions,
         user_prefix,
