@@ -102,12 +102,12 @@ class StatisticalGameAnalysisTests(unittest.TestCase):
         # Force the projection to favor the Home Team and a low total. Only
         # Away +3.5 and Over 90.5 are quoted, so neither opposite side is bettable.
         self.research["team_statistics"]["Away Team"]["categories"]["scoring"][0]["value"] = "5"
-        self.research["team_statistics"]["Home Team"]["categories"]["scoring"][0]["value"] = "5"
+        self.research["team_statistics"]["Home Team"]["categories"]["scoring"][0]["value"] = "40"
         self.research["team_recent_results"]["Away Team"] = [
             {"team_score": 5, "opponent_score": 30} for _ in range(5)
         ]
         self.research["team_recent_results"]["Home Team"] = [
-            {"team_score": 5, "opponent_score": 30} for _ in range(5)
+            {"team_score": 40, "opponent_score": 10} for _ in range(5)
         ]
         result = build_statistical_game_analysis(self.game, self.research)
         self.assertIn("No spread edge", result["spread_recommendation"])
