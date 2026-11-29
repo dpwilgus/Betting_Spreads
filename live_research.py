@@ -1022,6 +1022,7 @@ def _adam_schefter_news() -> list[dict[str, Any]]:
 def _confirmed_starting_qb_news(
     player_name: str,
     articles: list[dict[str, Any]],
+    opponent_name: str = "",
 ) -> dict[str, Any] | None:
     """Find dated team-news evidence explicitly saying this QB will start."""
     for article in articles:
@@ -1032,11 +1033,31 @@ def _confirmed_starting_qb_news(
         text = f"{headline} {description}"
         if not re.search(re.escape(player_name), text, flags=re.I):
             continue
-        if re.search(
-            r"\b(?:will start|to start|set to start|expected to start|will be starting|named (?:the )?starter|named .*starting quarterback|starting quarterback|starting QB|start Sunday|start this week)\b",
-            text,
-            flags=re.I,
-        ):
+        # Only promote a news-reported starter when the report explicitly names
+        # this matchup's opponent. Generic "will start" headlines may describe
+        # a previous game and must not override the current depth chart.
+        opponent_tokens = [str(opponent_name or "").strip()]
+        if opponent_tokens[0]:
+            opponent_tokens.append(opponent_tokens[0].split()[-1])
+        opponent_mentioned = any(
+            token and re.search(r"\\b" + re.escape(token) + r"\\b", text, flags=re.I)
+            for token in opponent_tokens
+        )
+        player_clause = next((
+            clause for clause in re.split(r"[.;!?]", text)
+            if re.search(re.escape(player_name), clause, flags=re.I)
+        ), "")
+        positive_start = re.search(
+            r"\\b(?:will start|to start|set to start|expected to start|will be starting|"
+            r"named (?:the )?starter|named .*starting quarterback|starting quarterback|"
+            r"starting QB|start Sunday|start this week)\\b",
+            player_clause, flags=re.I,
+        )
+        negative_start = re.search(
+            r"\\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\\b.{0,35}\\bstart(?:ing)?\\b",
+            player_clause, flags=re.I,
+        )
+        if opponent_mentioned and positive_start and not negative_start:
             published = str(article.get("published") or article.get("lastModified") or "")
             if published:
                 return {
@@ -1185,8 +1206,16 @@ def _extract_recent_team_results(
         if not opponent:
             continue
         try:
-            team_score = float(str(own.get("score", "")).replace(",", ""))
-            opponent_score = float(str(opponent.get("score", "")).replace(",", ""))
+            own_score = own.get("score", "")
+            opponent_score_value = opponent.get("score", "")
+            if isinstance(own_score, dict):
+                own_score = own_score.get("value", own_score.get("displayValue", ""))
+            if isinstance(opponent_score_value, dict):
+                opponent_score_value = opponent_score_value.get(
+                    "value", opponent_score_value.get("displayValue", "")
+                )
+            team_score = float(str(own_score).replace(",", ""))
+            opponent_score = float(str(opponent_score_value).replace(",", ""))
         except (TypeError, ValueError):
             continue
         opponent_team = opponent.get("team") or {}
@@ -1448,6 +1477,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             + ", ".join(roster_names)
                         )
                         team_injuries = team_injuries_by_id.get(team_id, [])
+                        depth_chart = None
                         try:
                             depth_chart = _team_depth_chart(team_id)
                             depth_chart_url = (
@@ -1489,16 +1519,34 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             }
                             for player in selected_players
                         ]
-                        depth_qb_ids = _extract_depth_chart_ids(depth_chart).get("QB", [])
+                        depth_qb_ids = (
+                            _extract_depth_chart_ids(depth_chart).get("QB", [])
+                            if isinstance(depth_chart, dict) else []
+                        )
                         roster_by_id = {str(player.get("id")): player for player in roster_players}
-                        depth_qb_names = [
-                            str(roster_by_id[athlete_id].get("name") or "")
-                            for athlete_id in depth_qb_ids if athlete_id in roster_by_id
-                        ]
-                        if not depth_qb_names:
+                        chart_players_by_id = {
+                            player["id"]: player for player in _extract_roster_players(depth_chart)
+                            if player.get("id")
+                        } if isinstance(depth_chart, dict) else {}
+                        depth_qb_names = []
+                        depth_qb_labels = []
+                        for rank, athlete_id in enumerate(depth_qb_ids, 1):
+                            chart_player = roster_by_id.get(athlete_id) or chart_players_by_id.get(athlete_id)
+                            resolved_name = str(chart_player.get("name") or "") if chart_player else ""
+                            if resolved_name:
+                                depth_qb_names.append(resolved_name)
+                                depth_qb_labels.append(f"QB{rank}: {resolved_name}")
+                            else:
+                                depth_qb_labels.append(
+                                    f"QB{rank}: Unknown (depth-chart player missing from roster response)"
+                                )
+                        if not depth_qb_names and isinstance(depth_chart, dict):
                             depth_qb_names = [
                                 player["name"] for player in _extract_roster_players(depth_chart)
-                                if player.get("position") == "QB"
+                                if player.get("position") == "QB" and player.get("name")
+                            ]
+                            depth_qb_labels = [
+                                f"QB{index}: {name}" for index, name in enumerate(depth_qb_names, 1)
                             ]
                         if depth_qb_names:
                             roster_quarterbacks_by_team[team_name] = list(dict.fromkeys(
@@ -1506,9 +1554,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             ))
                             sections.append(
                                 f"ESPN OFFENSIVE DEPTH CHART QUARTERBACKS — {team_name}: "
-                                + "; ".join(
-                                    f"QB{index}: {name}" for index, name in enumerate(depth_qb_names, 1)
-                                )
+                                + "; ".join(depth_qb_labels)
                                 + ". Treat QB1 as the current depth-chart leader unless newer dated team news "
                                 "explicitly confirms a different starter."
                             )
@@ -1653,9 +1699,11 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
             # candidates: an older Out designation can exclude the QB from that
             # candidate list, which must not prevent newer starter news overriding it.
             for team_name, quarterbacks in roster_quarterbacks_by_team.items():
+                opponent_name = next((name for name in teams.values() if name != team_name), "")
                 for player_name in quarterbacks:
                     confirmation = _confirmed_starting_qb_news(
-                        player_name, news_articles_by_team.get(team_name, [])
+                        player_name, news_articles_by_team.get(team_name, []),
+                        opponent_name=opponent_name,
                     )
                     if not confirmation:
                         continue
