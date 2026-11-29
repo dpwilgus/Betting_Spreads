@@ -24,18 +24,18 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 16,
+            "analysis_version": 17,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_with_exact_free_tier_counts_is_complete(self):
         cached = {
-            "picks": [{}, {}, {}, {}, {}],
-            "touchdown_scorers": [{}, {}, {}],
+            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 16,
+            "analysis_version": 17,
             "analysis_quality_status": "COMPLETE",
             "ai_provider": "gemini",
         }
@@ -56,16 +56,16 @@ class MatchupFilterTests(unittest.TestCase):
 
     def test_cache_requires_five_picks_and_complete_quality_status(self):
         cached = {
-            "picks": [{}, {}, {}, {}],
-            "touchdown_scorers": [{}, {}, {}],
+            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(4)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 16,
+            "analysis_version": 17,
             "analysis_quality_status": "COMPLETE",
             "ai_provider": "gemini",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
-        cached["picks"].append({})
+        cached["picks"].append({"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"})
         cached["analysis_quality_status"] = "DEGRADED"
         self.assertFalse(_cached_analysis_is_complete(cached))
 
