@@ -554,16 +554,21 @@ class AnalysisQualityTests(unittest.TestCase):
         research = [
             "INDEPENDENT LIVE NFL RESEARCH",
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — San Francisco 49ers (starter): "
-            + ("A" * 1000),
+            + '[{"player":"Starter A","stats":"' + ("A" * 1000) + '"}]',
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — San Francisco 49ers (backup): "
-            + ("B" * 1000),
+            + '[{"player":"Backup B","stats":"' + ("B" * 1000) + '"}]',
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — Dallas Cowboys (starter): "
-            + ("C" * 1000),
+            + '[{"player":"Starter C","stats":"' + ("C" * 1000) + '"}]',
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — Dallas Cowboys (backup): "
-            + ("D" * 1000),
+            + '[{"player":"Backup D","stats":"' + ("D" * 1000) + '"}]',
+            "RESEARCH SOURCE INDEX:\n"
+            "- ESPN player game log — Starter A: https://example.com/a\n"
+            "- ESPN player game log — Backup B: https://example.com/b\n"
+            "- ESPN player game log — Starter C: https://example.com/c\n"
+            "- ESPN player game log — Backup D: https://example.com/d",
         ]
         prompt, truncated = _bounded_research_text(
-            "\n\n".join(research), max_chars=2300
+            "\n\n".join(research), max_chars=2700
         )
 
         self.assertTrue(truncated)
@@ -573,6 +578,8 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertIn("C" * 1000, prompt)
         self.assertNotIn("B" * 1000, prompt)
         self.assertNotIn("D" * 1000, prompt)
+        self.assertIn("ESPN player game log — Starter A", prompt)
+        self.assertIn("ESPN player game log — Starter C", prompt)
 
 
 if __name__ == "__main__":
