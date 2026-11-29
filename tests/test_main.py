@@ -171,6 +171,8 @@ class MatchupFilterTests(unittest.TestCase):
         self.assertNotIn("MODEL-ONLY PROP LEANS (NOT VERIFIED SPORTSBOOK BETS)", values)
         self.assertNotIn("GAME-LEVEL BET (FULL GAME ONLY)", values)
         self.assertIn("Verified Anytime TD Market Line", values)
+        self.assertIn("STATISTICAL GAME-LEVEL ANALYSIS — NO AI PICKS", values)
+        self.assertIn("Statistical projection unavailable", values)
         self.assertIn("INJURY / NEWS IMPACT ANALYSIS", values)
         self.assertIn("COMPACTED (12,000 chars)", sheet["A3"].value)
 
