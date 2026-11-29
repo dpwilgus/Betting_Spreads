@@ -95,7 +95,7 @@ Provider plan limits and market coverage can change. Check the provider's usage 
 ## Workbook contents
 
 - **Weekly Matchups:** kickoff in Eastern Time, away team, home team, ESPN betting line, and game status.
-- **One tab per matchup:** matchup summary, expected game script, five verified sportsbook player props (no model-only picks), three verified anytime-touchdown props, a separate deterministic statistical game-level analysis, injury/news impacts, season and last-five team scoring/ATS evidence, data limitations, and a source index with clickable links.
+- **One tab per matchup:** matchup summary, expected game script, a target of five verified sportsbook player props (no model-only picks) and three verified anytime-touchdown props, a separate deterministic statistical game-level analysis, injury/news impacts, season and last-five team scoring/ATS evidence, data limitations, and a source index with clickable links.
 - The redundant Spread and Sportsbook columns are intentionally omitted from the main schedule sheet.
 
 ## Research and probability limitations
@@ -167,7 +167,7 @@ git push origin v2.0.0
 
 The free-first branch uses one successful AI provider per matchup by default. The provider chain automatically falls back to the next configured provider when a request fails, is truncated, or returns invalid analysis. It does not spend tokens querying every configured provider for an ensemble by default.
 
-The compact free-tier workbook focuses on five ranked betting opportunities, exactly three anytime touchdown candidates, material injury/news impact, and source links. It omits sneaky props and underdog/upset watch. The single optional game-level recommendation is restricted to full-game moneyline, spread, or total markets; first-half and first-quarter markets are excluded.
+The compact free-tier workbook targets five ranked verified betting opportunities and three verified anytime-touchdown candidates when evidence supports them; evidence-limited matchups are marked DEGRADED with the supported subset and shortfall disclosed. It also includes material injury/news impact and source links. It omits sneaky props and underdog/upset watch. The single optional game-level recommendation is restricted to full-game moneyline, spread, or total markets; first-half and first-quarter markets are excluded.
 
 To opt into the more expensive multi-provider ensemble when desired, set `BETTING_AI_ENSEMBLE=1` before launching. Without that setting, configured providers remain available as automatic fallbacks. The research prompt budget is capped at 24,000 characters, while prioritizing verified quotes, injury/news, and balanced player usage evidence.
 
