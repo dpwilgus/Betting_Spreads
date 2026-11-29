@@ -1031,7 +1031,11 @@ def _confirmed_starting_qb_news(
         headline = str(article.get("headline") or article.get("title") or "")
         description = str(article.get("description") or article.get("summary") or "")
         text = f"{headline} {description}"
-        if not re.search(re.escape(player_name), text, flags=re.I):
+        player_aliases = list(dict.fromkeys([
+            player_name,
+            str(player_name).split()[-1] if str(player_name).split() else "",
+        ]))
+        if not any(alias and re.search(re.escape(alias), text, flags=re.I) for alias in player_aliases):
             continue
         # Only promote a news-reported starter when the report explicitly names
         # this matchup's opponent. Generic "will start" headlines may describe
@@ -1045,7 +1049,7 @@ def _confirmed_starting_qb_news(
         )
         player_clause = next((
             clause for clause in re.split(r"[.;!?]", text)
-            if re.search(re.escape(player_name), clause, flags=re.I)
+            if any(alias and re.search(re.escape(alias), clause, flags=re.I) for alias in player_aliases)
         ), "")
         positive_start = re.search(
             r"\b(?:will start|to start|set to start|expected to start|will be starting|"
