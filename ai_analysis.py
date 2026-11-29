@@ -2123,7 +2123,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         pick for pick in data.get("picks", [])
         if isinstance(pick, dict)
         and pick.get("market_type") == "Player Prop"
-        and str(pick.get("market_line") or "").startswith(("Over ", "Under ", "Yes", "No"))
+        and bool(pick.get("market_source"))
+        and bool(pick.get("market_line"))
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ]
     data["picks"] = picks
