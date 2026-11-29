@@ -467,16 +467,9 @@ def fetch_event_quotes(
         }
 
     remaining = _known_remaining_credits()
-    # Keep a 25-credit monthly safety buffer; event-market discovery itself costs 1 credit.
-    if remaining is not None and remaining < len(requested) + 25:
-        return {
-            "quotes": [], "status": "quota_reserve_reached",
-            "message": f"Skipped odds refresh to preserve the 25-credit reserve ({remaining} credits reported remaining).",
-            "event_id": event_id, "available_markets": sorted(available),
-            "requested_markets": list(requested),
-            "usage": {"requests_remaining": remaining},
-            "market_discovery_error": discovery_error,
-        }
+    # Do not silently skip core player markets to preserve an arbitrary reserve.
+    # The API will report a genuine quota exhaustion; that status is surfaced to
+    # the caller so the slate can distinguish quota limits from missing markets.
 
     params = {
         "regions": "us",
