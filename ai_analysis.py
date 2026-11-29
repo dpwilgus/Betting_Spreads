@@ -1255,21 +1255,54 @@ def _separate_unverified_player_props(
     data: dict[str, Any],
     research: dict[str, Any],
 ) -> list[str]:
-    """Retain only player props matching an exact sportsbook quote."""
+    """Retain only exact sportsbook-matched player props; discard model-only/sneaky sections."""
     verified_quotes = research.get("verified_player_prop_markets", [])
     verified_quotes = verified_quotes if isinstance(verified_quotes, list) else []
     gaps = []
     actionable = []
+
+    def mismatched_line_quote(pick: dict[str, Any]) -> dict[str, Any] | None:
+        player = _normalize_name(str(pick.get("player_or_team") or ""))
+        market_key = _expected_market_key(str(pick.get("bet_description") or ""))
+        if not player or not market_key or market_key in {"player_anytime_td", "player_1st_td"}:
+            return None
+        return next((
+            quote for quote in verified_quotes
+            if isinstance(quote, dict)
+            and _normalize_name(str(quote.get("player") or "")) == player
+            and str(quote.get("market_key") or "") == market_key
+            and quote.get("line") not in (None, "")
+            and quote.get("price") not in (None, "")
+            and quote.get("sportsbook") and quote.get("source_url")
+            and quote.get("retrieved_at")
+            and not _quote_matches_pick(pick, quote)
+        ), None)
+
     for pick in data.get("picks", []):
         if not isinstance(pick, dict) or pick.get("market_type") != "Player Prop":
             gaps.append("Removed a non-player recommendation: this section accepts verified player props only.")
             continue
         matched = _best_matching_quote(pick, verified_quotes)
         if not matched:
-            gaps.append(
-                f"Removed {pick.get('player_or_team')} {pick.get('bet_description')}: "
-                "no exact player, market, side, point, price and sportsbook quote was verified."
-            )
+            mismatched = mismatched_line_quote(pick)
+            if mismatched:
+                quoted_point = mismatched.get("point")
+                quoted_side = str(mismatched.get("side") or "").strip()
+                quoted_line = (
+                    f"{quoted_point} ({quoted_side})"
+                    if quoted_point not in (None, "") and quoted_side
+                    else mismatched.get("line")
+                )
+                gaps.append(
+                    f"Removed {pick.get('player_or_team')} {pick.get('bet_description')}: "
+                    f"the sportsbook offers {quoted_line} at {mismatched.get('sportsbook')}, "
+                    "not the model's threshold; the line was not silently changed."
+                )
+            else:
+                gaps.append(
+                    f"Removed {pick.get('player_or_team')} {pick.get('bet_description')}: "
+                    "no exact player, market, side, point, price and sportsbook quote was verified."
+                )
             continue
         pick["market_line"] = (
             f"{matched['line']} ({matched['price']}) — {matched['sportsbook']}"
@@ -1277,10 +1310,20 @@ def _separate_unverified_player_props(
         pick["market_source"] = matched["source_url"]
         pick["market_retrieved_at"] = matched["retrieved_at"]
         actionable.append(pick)
+
+    for pick in data.get("sneaky_props", []):
+        if isinstance(pick, dict) and pick.get("market_type") == "Player Prop":
+            if not _best_matching_quote(pick, verified_quotes):
+                gaps.append(
+                    f"Removed unverified sneaky player prop for {pick.get('player_or_team')}: "
+                    "no exact sportsbook market, side, line and price were found."
+                )
+
     data["picks"] = actionable
     data["model_only_picks"] = []
     data["sneaky_props"] = []
     return gaps
+
 
 
 def _verify_touchdown_scorers(
