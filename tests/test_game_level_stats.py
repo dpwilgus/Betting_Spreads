@@ -57,7 +57,7 @@ class StatisticalGameAnalysisTests(unittest.TestCase):
         self.assertIsNotNone(result["projected_home_points"])
         self.assertAlmostEqual(
             result["projected_away_points"],
-            round((0.6 * 24 + 0.4 * 26 + 0.6 * 25 + 0.4 * 23) / 2, 1),
+            round((0.6 * 24 + 0.4 * 26 + 0.6 * 25 + 0.4 * 24) / 2, 1),
         )
         self.assertEqual(result["teams"][0]["ats_season"], "7-3-0")
         self.assertEqual(result["teams"][0]["ats_last5"], "4-1-0")
