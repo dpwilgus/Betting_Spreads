@@ -59,7 +59,7 @@ class ProviderFallbackTests(unittest.TestCase):
         ), patch(
             "ai_providers.generate_json",
             return_value=({"summary": "Gemini"}, "gemini"),
-        ) as generate, patch.dict("os.environ", {"BETTING_AI_ENSEMBLE": ""}):
+        ) as generate, patch.dict("os.environ", {"BETTING_AI_ENSEMBLE": "0"}):
             results, failures, configured = generate_json_ensemble("system", "user")
         self.assertEqual(configured, ["gemini", "nvidia"])
         self.assertEqual(results, [({"summary": "Gemini"}, "gemini")])
