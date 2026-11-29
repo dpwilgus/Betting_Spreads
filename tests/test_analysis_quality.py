@@ -5,6 +5,8 @@ from prop_averages import attach_per_game_averages
 from ai_analysis import (
     ANALYSIS_SCHEMA,
     _bounded_research_text,
+    _best_matching_quote,
+    _filter_partial_period_player_props,
     _apply_independent_injury_statuses,
     _deduplicate_correlated_game_picks,
     _separate_unverified_player_props,
@@ -74,6 +76,50 @@ class AnalysisQualityTests(unittest.TestCase):
             "retrieved_at": "2026-11-15T12:00:00+00:00",
         }
 
+
+    def test_period_specific_player_prop_cannot_match_full_game_quote(self):
+        pick = {
+            "market_type": "Player Prop",
+            "player_or_team": "Jahmyr Gibbs",
+            "bet_description": "Over 60.5 first-half receiving yards",
+            "play_threshold": "Over 60.5 receiving yards",
+            "market_line": "1H Over 60.5",
+        }
+        quote = {
+            "player": "Jahmyr Gibbs", "market_key": "player_reception_yds",
+            "side": "Over", "point": 60.5, "line": "Over 60.5",
+            "price": "-110", "sportsbook": "DraftKings",
+            "source_url": "https://the-odds-api.com/",
+            "retrieved_at": "2026-11-29T12:00:00Z",
+        }
+        self.assertIsNone(_best_matching_quote(pick, [quote]))
+        data = {"picks": [pick]}
+        gaps = _filter_partial_period_player_props(data)
+        self.assertEqual(data["picks"], [])
+        self.assertTrue(any("partial-period" in gap for gap in gaps))
+
+    def test_evidence_limited_analysis_can_be_validated_for_degraded_output(self):
+        pick = {
+            "rank": 1, "market_type": "Player Prop", "player_or_team": "Player A",
+            "bet_description": "Over 10.5 rushing yards", "market_line": "Not verified",
+            "play_threshold": "Over 10.5", "estimated_hit_probability": 55,
+            "confidence": 6, "statistical_rationale": "Recent usage supports the threshold.",
+            "risk_factors": "Limited sample.", "data_quality": "Moderate",
+        }
+        scorer = {
+            "rank": 1, "player": "Player A", "team": "Team A",
+            "availability": "Active", "availability_evidence": "No injury designation reported.",
+            "estimated_td_probability": 20, "confidence": 5,
+            "rationale": "Has a goal-line role.", "risk_factors": "Scoring variance.",
+        }
+        analysis = {
+            "summary": "Evidence is limited.", "game_script": "A close game is expected.",
+            "picks": [pick], "touchdown_scorers": [scorer],
+            "injury_impact": [], "data_gaps": [],
+        }
+        _validate_analysis(analysis, require_exact_counts=False)
+        self.assertEqual(len(analysis["picks"]), 1)
+        self.assertEqual(len(analysis["touchdown_scorers"]), 1)
 
     def test_provider_specific_research_budget_is_respected(self):
         research = (
