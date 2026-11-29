@@ -1054,6 +1054,24 @@ def _is_key_defensive_absence(
     ))
 
 
+def _is_material_offensive_absence(player_name: str, player_usage: dict[str, dict[str, Any]]) -> bool:
+    """Require a documented starter-level workload before an offensive absence can drive impacts."""
+    usage = player_usage.get(_normalize_name(player_name), {})
+    position = str(usage.get("position") or "").upper()
+    season = usage.get("season") if isinstance(usage.get("season"), dict) else {}
+    games = max(1, int(_stat_number(season, "gamesPlayed") or usage.get("games_played") or 1))
+    pass_attempts = _stat_number(season, "passingAttempts") / games
+    carries = _stat_number(season, "rushingAttempts") / games
+    targets = _stat_number(season, "receivingTargets") / games
+    if position == "QB":
+        return pass_attempts >= 12 or carries >= 3
+    if position == "RB":
+        return carries >= 5 or targets >= 2
+    if position in {"WR", "TE"}:
+        return targets >= 3
+    return False
+
+
 def _filter_injury_impacts(
     data: dict[str, Any],
     injury_statuses: list[dict[str, Any]],
@@ -1102,6 +1120,16 @@ def _filter_injury_impacts(
             gaps.append(f"Removed impact for {affected_player}: subject team is outside this matchup.")
             continue
         if impact_type == "Injury":
+            if player_usage is not None:
+                injured_usage = player_usage.get(injured_player_key)
+                if not injured_usage or not (
+                    _is_material_offensive_absence(injured_player, player_usage)
+                    or _is_key_defensive_absence(impact, player_usage)
+                ):
+                    gaps.append(
+                        f"Removed injury impact for {injured_player}: no starter-level workload or key defensive production was established."
+                    )
+                    continue
             if report is None:
                 gaps.append(
                     f"Removed injury impact for {affected_player}: injured player/team did not match an ESPN injury report."
