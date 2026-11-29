@@ -26,9 +26,47 @@ class LiveResearchTests(unittest.TestCase):
             "description": "The rookie is set to start against Cincinnati.",
             "published": "2026-11-28T18:00:00Z",
             "url": "https://www.espn.com/nfl/story/example",
-        }])
+        }], opponent_name="Cincinnati Bengals")
         self.assertIsNotNone(result)
         self.assertEqual(result["published"], "2026-11-28T18:00:00Z")
+
+    def test_starter_news_is_bound_to_named_quarterback_and_current_opponent(self):
+        article = {
+            "headline": "Mills will not be starting; Stroud will be starting",
+            "description": "Stroud will start against the Bengals this Sunday.",
+            "published": "2026-11-28T18:00:00Z",
+        }
+        self.assertIsNone(_confirmed_starting_qb_news(
+            "Davis Mills", [article], opponent_name="Cincinnati Bengals"
+        ))
+        self.assertIsNotNone(_confirmed_starting_qb_news(
+            "C.J. Stroud", [article], opponent_name="Cincinnati Bengals"
+        ))
+        prior_matchup = {
+            "headline": "Tyler Shough will start against the Cowboys",
+            "description": "The Saints face the Bengals this week.",
+            "published": "2026-11-28T18:00:00Z",
+        }
+        self.assertIsNone(_confirmed_starting_qb_news(
+            "Tyler Shough", [prior_matchup], opponent_name="Cincinnati Bengals"
+        ))
+
+    def test_recent_team_results_accept_object_shaped_espn_scores(self):
+        payload = {"events": [{
+            "date": "2026-11-22T18:00Z",
+            "competitions": [{
+                "status": {"type": {"state": "post"}},
+                "competitors": [
+                    {"team": {"id": "18", "displayName": "Saints"},
+                     "score": {"value": "24", "displayValue": "24"}, "homeAway": "home"},
+                    {"team": {"id": "4", "displayName": "Falcons"},
+                     "score": {"value": "17", "displayValue": "17"}, "homeAway": "away"},
+                ],
+            }],
+        }]}
+        result = _extract_recent_team_results(payload, "18")
+        self.assertEqual(result[0]["team_score"], 24)
+        self.assertEqual(result[0]["opponent_score"], 17)
 
     def test_research_returns_candidate_and_source_metadata_even_without_event_id(self):
         result = collect_game_research({"Away Team": "Saints", "Home Team": "Bengals"})
