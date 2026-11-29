@@ -1079,6 +1079,8 @@ def _team_news(team_id: str) -> dict[str, Any]:
 def reset_research_cache() -> None:
     """Clear per-slate ESPN caches so a later run never reuses stale data."""
     _team_statistics.cache_clear()
+    _team_schedule.cache_clear()
+    _team_ats_record.cache_clear()
     _team_news.cache_clear()
     _team_roster_players.cache_clear()
     _team_depth_chart.cache_clear()
@@ -1114,6 +1116,8 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     rosters: dict[str, list[str]] = {}
     verified_game_markets: list[dict[str, Any]] = []
     team_statistics: dict[str, Any] = {}
+    team_recent_results: dict[str, list[dict[str, Any]]] = {}
+    team_ats_records: dict[str, list[dict[str, str]]] = {}
 
     if not event_id:
         sections.append("No ESPN event ID was supplied; only scoreboard context is available.")
@@ -1257,6 +1261,43 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         "title": f"ESPN {endpoint_name} — {team_name}",
                         "url": endpoint_url,
                     })
+                    season_year = datetime.now(timezone.utc).year
+                    schedule_url = (
+                        "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                        f"teams/{team_id}/schedule?season={season_year}&seasontype=2"
+                    )
+                    try:
+                        schedule = _team_schedule(team_id, season_year)
+                        team_recent_results[team_name] = _extract_recent_team_results(
+                            schedule, team_id, limit=5
+                        )
+                        sources.append({
+                            "title": f"ESPN recent game results — {team_name}",
+                            "url": schedule_url,
+                        })
+                    except Exception as schedule_exc:
+                        team_recent_results[team_name] = []
+                        sections.append(
+                            f"ESPN recent schedule data unavailable for {team_name}: "
+                            f"{type(schedule_exc).__name__}"
+                        )
+                    ats_url = (
+                        "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+                        f"seasons/{season_year}/types/2/teams/{team_id}/ats?limit=100"
+                    )
+                    try:
+                        ats_payload = _team_ats_record(team_id, season_year)
+                        team_ats_records[team_name] = _extract_ats_summaries(ats_payload)
+                        sources.append({
+                            "title": f"ESPN season ATS records — {team_name}",
+                            "url": ats_url,
+                        })
+                    except Exception as ats_exc:
+                        team_ats_records[team_name] = []
+                        sections.append(
+                            f"ESPN season ATS data unavailable for {team_name}: "
+                            f"{type(ats_exc).__name__}"
+                        )
                 except Exception as exc:
                     sections.append(
                         f"ESPN {endpoint_name} endpoint unavailable for {team_name}: {exc}"
@@ -1309,6 +1350,8 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
         "roster_quarterbacks_by_team": roster_quarterbacks_by_team,
         "confirmed_starting_qbs": confirmed_starting_qbs,
         "team_statistics": team_statistics,
+        "team_recent_results": team_recent_results,
+        "team_ats_records": team_ats_records,
     }
 
     """Fetch one player's current-season game log; shared across matchup sheets."""
