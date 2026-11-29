@@ -1240,6 +1240,8 @@ def _extract_ats_summaries(payload: Any) -> list[dict[str, str]]:
 def reset_research_cache() -> None:
     """Clear per-slate ESPN caches so a later run never reuses stale data."""
     _team_statistics.cache_clear()
+    _team_schedule.cache_clear()
+    _team_ats_record.cache_clear()
     _team_news.cache_clear()
     _team_roster_players.cache_clear()
     _team_depth_chart.cache_clear()
