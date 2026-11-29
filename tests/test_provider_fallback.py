@@ -733,9 +733,8 @@ class ProviderFallbackTests(unittest.TestCase):
         }]}
         gaps = _separate_unverified_player_props(data, {"verified_player_prop_markets":[]})
         self.assertEqual(data["picks"], [])
-        self.assertEqual(len(data["model_only_picks"]), 1)
-        self.assertIn("NOT VERIFIED", data["model_only_picks"][0]["market_line"])
-        self.assertTrue(any("exact player market" in gap for gap in gaps))
+        self.assertEqual(data["model_only_picks"], [])
+        self.assertTrue(any("no exact player" in gap for gap in gaps))
 
     def test_player_prop_with_independent_sportsbook_quote_remains_actionable(self):
         data = {"picks":[{
