@@ -7,6 +7,7 @@ from live_research import (
     _compact_summary,
     _compact_team_stats,
     _compact_tree,
+    _confirmed_starting_qb_news,
     _core_team_injuries,
     _extract_depth_chart_ids,
     _extract_recent_team_results,
@@ -18,6 +19,16 @@ from live_research import (
 
 
 class LiveResearchTests(unittest.TestCase):
+
+    def test_dated_team_news_confirms_starting_qb_without_injury_report(self):
+        result = _confirmed_starting_qb_news("Tyler Shough", [{
+            "headline": "Saints name Tyler Shough to start Sunday",
+            "description": "The rookie is set to start against Cincinnati.",
+            "published": "2026-11-28T18:00:00Z",
+            "url": "https://www.espn.com/nfl/story/example",
+        }])
+        self.assertIsNotNone(result)
+        self.assertEqual(result["published"], "2026-11-28T18:00:00Z")
 
     def test_research_returns_candidate_and_source_metadata_even_without_event_id(self):
         result = collect_game_research({"Away Team": "Saints", "Home Team": "Bengals"})
