@@ -297,7 +297,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     sheet.cell(stats_start + 1, 1).alignment = Alignment(wrap_text=True, vertical="top")
     stat_headers = [
         "Team", "Season PPG", "Season PA/G", "Last 5 PPG",
-        "Last 5 PA/G", "ATS Season", "ATS Last 5", "Projected Points",
+        "Last 5 PA/G", "ATS Season", "ATS Last 5", "Projected Points", "Last 5 Results",
     ]
     for col, value in enumerate(stat_headers, 1):
         _style_header(sheet.cell(stats_start + 3, col, value))
@@ -315,11 +315,13 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             team_stats.get("ats_season", "Unavailable"),
             team_stats.get("ats_last5", "Unavailable"),
             projected_values[index] if index < len(projected_values) else None,
+            team_stats.get("last5_results", "Unavailable"),
         ]
         for col, value in enumerate(values, 1):
             cell = sheet.cell(stats_start + 4 + index, col, value if value is not None else "Unavailable")
             cell.alignment = Alignment(wrap_text=True, vertical="top")
             cell.border = Border(bottom=thin_gray)
+    sheet.column_dimensions["I"].width = 52
     summary_row = stats_start + 7
     projected_total = stats.get("projected_total") if isinstance(stats, dict) else None
     summary_lines = [
