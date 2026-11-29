@@ -198,8 +198,13 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         odds_label = f"Odds API: {odds_status}" + (
             f" ({odds_remaining} credits remaining)" if odds_remaining is not None else ""
         )
+        quality_status = analysis.get("analysis_quality_status", "UNKNOWN")
+        quality_label = (
+            "QUALITY DEGRADED — fewer than five evidence-qualified picks; review data gaps below"
+            if quality_status == "DEGRADED" else f"Quality: {quality_status}"
+        )
         sheet["A3"] = (
-            f"AI providers: {provider} | Configured: {', '.join(analysis.get('ai_providers_configured', [])) or 'unknown'} | Research: {analysis.get('research_mode', 'Not recorded')} "
+            f"{quality_label} | AI providers: {provider} | Configured: {', '.join(analysis.get('ai_providers_configured', [])) or 'unknown'} | Research: {analysis.get('research_mode', 'Not recorded')} "
             f"| {odds_label} | AI research prompt: {prompt_status} | Live sources are listed at the bottom of this sheet."
         )
         sheet["A3"].font = Font(italic=True, color="9C6500" if research_truncated is True else "526579")
@@ -676,8 +681,9 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
         isinstance(cached.get("picks"), list)
         and isinstance(cached.get("touchdown_scorers"), list)
         and len(cached["touchdown_scorers"]) == 3
-        and len(cached["picks"]) <= 5
-        and cached.get("analysis_version") == 15
+        and len(cached["picks"]) == 5
+        and cached.get("analysis_version") == 16
+        and cached.get("analysis_quality_status", "COMPLETE") == "COMPLETE"
         and isinstance(cached.get("player_research_summary"), list)
         and bool(cached.get("ai_provider"))
     )
@@ -700,6 +706,11 @@ def _load_cached_analysis(game: dict) -> dict:
             "Run a normal update once to generate and cache it."
         )
     analysis = json.loads(path.read_text(encoding="utf-8"))
+    if not _cached_analysis_is_complete(analysis):
+        raise ValueError(
+            "The saved analysis is outdated or incomplete for the current free-tier format. "
+            "Run a normal update without --reuse-cache to refresh it."
+        )
     gaps = list(analysis.get("data_gaps", []))
     gaps.append(
         "CACHED ANALYSIS: This research was reused without an AI API call. "

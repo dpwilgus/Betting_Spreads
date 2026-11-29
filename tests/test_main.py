@@ -23,24 +23,22 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 15,
+            "analysis_version": 16,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
-    def test_cache_with_any_usable_analysis_section_is_complete(self):
-        base = {
-            "picks": [],
+    def test_cache_with_exact_free_tier_counts_is_complete(self):
+        cached = {
+            "picks": [{}, {}, {}, {}, {}],
             "touchdown_scorers": [{}, {}, {}],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 15,
-            "ai_provider": "groq",
+            "analysis_version": 16,
+            "analysis_quality_status": "COMPLETE",
+            "ai_provider": "gemini",
         }
-        for section in ("picks", "injury_impact"):
-            with self.subTest(section=section):
-                cached = {**base, section: [{"evidence": "validated output"}]}
-                self.assertTrue(_cached_analysis_is_complete(cached))
+        self.assertTrue(_cached_analysis_is_complete(cached))
 
     def test_cache_without_current_version_or_provider_is_incomplete(self):
         cached = {
@@ -53,6 +51,21 @@ class MatchupFilterTests(unittest.TestCase):
         self.assertFalse(_cached_analysis_is_complete(cached))
         cached["analysis_version"] = 13
         cached["ai_provider"] = ""
+        self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_requires_five_picks_and_complete_quality_status(self):
+        cached = {
+            "picks": [{}, {}, {}, {}],
+            "touchdown_scorers": [{}, {}, {}],
+            "injury_impact": [],
+            "player_research_summary": [],
+            "analysis_version": 16,
+            "analysis_quality_status": "COMPLETE",
+            "ai_provider": "gemini",
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
+        cached["picks"].append({})
+        cached["analysis_quality_status"] = "DEGRADED"
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_filter_selects_one_matchup_case_insensitively(self):

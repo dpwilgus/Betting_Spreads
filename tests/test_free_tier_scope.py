@@ -1,6 +1,12 @@
 import unittest
 
-from ai_analysis import ANALYSIS_SCHEMA, _filter_free_tier_game_picks
+from ai_analysis import (
+    ANALYSIS_SCHEMA,
+    _filter_free_tier_game_picks,
+    _filter_partial_period_game_picks,
+    _merge_provider_analyses,
+    _validate_analysis,
+)
 
 
 class FreeTierScopeTests(unittest.TestCase):
@@ -37,6 +43,100 @@ class FreeTierScopeTests(unittest.TestCase):
             gaps = _filter_free_tier_game_picks(data)
             self.assertEqual(data["picks"], [])
             self.assertEqual(len(gaps), 1)
+
+
+    def test_period_identifiers_are_removed_before_quote_normalization(self):
+        for field, value in (
+            ("bet_description", "H1 Texans +3.5 spread"),
+            ("bet_description", "Q1 under 10.5 points"),
+            ("market_line", "1H Over 44.5"),
+            ("market_line", "Q1 -3.5"),
+            ("play_threshold", "First-half total under 20.5"),
+            ("bet_description", "2H away team -2.5"),
+            ("bet_description", "H2 over 20.5"),
+        ):
+            pick = {
+                "market_type": "Game Prop",
+                "bet_description": "Over 44.5 total points",
+                "play_threshold": "Over 44.5",
+                "market_line": "Over 44.5 (-110) — DraftKings",
+            }
+            pick[field] = value
+            data = {"picks": [pick]}
+            gaps = _filter_partial_period_game_picks(data)
+            self.assertEqual(data["picks"], [], msg=f"period leak: {field}={value}")
+            self.assertEqual(len(gaps), 1)
+
+    def test_unmarked_full_game_recommendation_is_preserved(self):
+        data = {"picks": [{
+            "market_type": "Game Prop",
+            "bet_description": "Full game under 44.5 points",
+            "market_line": "Under 44.5 (-110) — DraftKings",
+        }]}
+        self.assertEqual(_filter_partial_period_game_picks(data), [])
+        self.assertEqual(len(data["picks"]), 1)
+
+    def test_validator_rejects_fewer_than_five_picks(self):
+        data = {
+            "summary": "Summary", "game_script": "Script",
+            "picks": [], "touchdown_scorers": [{}, {}, {}],
+            "injury_impact": [], "data_gaps": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "exactly five"):
+            _validate_analysis(data)
+
+    def test_validator_rejects_fewer_than_three_scorers_after_sanitization(self):
+        picks = [{
+            "rank": rank, "market_type": "Player Prop",
+            "player_or_team": f"Player {rank}", "bet_description": "Over 50.5 receiving yards",
+            "market_line": "Not verified", "play_threshold": "50.5",
+            "estimated_hit_probability": 55, "confidence": 6,
+            "statistical_rationale": "Volume supports the line",
+            "risk_factors": "Role uncertainty", "data_quality": "Limited",
+        } for rank in range(1, 6)]
+        scorers = [{
+            "rank": rank, "player": f"Scorer {rank}", "team": "Team",
+            "availability": "Active", "availability_evidence": "ESPN active",
+            "estimated_td_probability": 25 if rank < 3 else 101,
+            "confidence": 6, "rationale": "Scoring role",
+            "risk_factors": "Game script",
+        } for rank in range(1, 4)]
+        data = {
+            "summary": "Summary", "game_script": "Script",
+            "picks": picks, "touchdown_scorers": scorers,
+            "injury_impact": [], "data_gaps": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "exactly three valid"):
+            _validate_analysis(data)
+
+    def test_ensemble_retains_five_scorer_candidates_for_post_merge_eligibility(self):
+        def scorer(name, rank):
+            return {
+                "rank": rank, "player": name, "team": "Team",
+                "estimated_td_probability": 20 + rank, "confidence": 7,
+                "rationale": "Goal-line and red-zone role",
+                "risk_factors": "Touchdown variance",
+            }
+        first = {"summary": "A", "game_script": "A", "picks": [],
+                 "touchdown_scorers": [scorer("A", 1), scorer("B", 2), scorer("C", 3)],
+                 "injury_impact": [], "data_gaps": []}
+        second = {"summary": "B", "game_script": "B", "picks": [],
+                  "touchdown_scorers": [scorer("B", 2), scorer("C", 3), scorer("D", 4)],
+                  "injury_impact": [], "data_gaps": []}
+        merged, _ = _merge_provider_analyses([(first, "gemini"), (second, "nvidia")], [])
+        self.assertGreaterEqual(len(merged["touchdown_scorers"]), 4)
+        self.assertIn("D", [item["player"] for item in merged["touchdown_scorers"]])
+
+    def test_ensemble_data_gaps_are_deduplicated_and_capped_at_four(self):
+        first = {"summary": "A", "game_script": "A", "picks": [],
+                 "touchdown_scorers": [], "injury_impact": [],
+                 "data_gaps": ["a", "b", "c", "d"]}
+        second = {"summary": "B", "game_script": "B", "picks": [],
+                  "touchdown_scorers": [], "injury_impact": [],
+                  "data_gaps": ["d", "e", "f", "g"]}
+        merged, _ = _merge_provider_analyses([(first, "gemini"), (second, "nvidia")], [])
+        self.assertEqual(len(merged["data_gaps"]), 4)
+        self.assertEqual(len(set(merged["data_gaps"])), 4)
 
     def test_player_props_are_not_limited_by_game_market_filter(self):
         data = {"picks": [

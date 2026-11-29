@@ -813,10 +813,10 @@ def _validate_analysis(
     underdog_response = data.get("underdog_analysis", [])
     picks = data.get("picks")
     scorers = data.get("touchdown_scorers")
-    if not isinstance(picks, list) or len(picks) > 5:
-        raise RuntimeError("AI response must contain at most five betting opportunities.")
-    if not isinstance(scorers, list) or len(scorers) > 3:
-        raise RuntimeError("AI response may contain at most three touchdown candidates.")
+    if not isinstance(picks, list) or len(picks) != 5:
+        raise RuntimeError("AI response must contain exactly five betting opportunities.")
+    if not isinstance(scorers, list) or len(scorers) != 3:
+        raise RuntimeError("AI response must contain exactly three touchdown candidates.")
     # These are optional output sections. Treat omitted sections as empty rather
     # than rejecting otherwise valid analyses that contain picks or TD candidates.
     injury_response = data.get("injury_impact", [])
@@ -884,6 +884,10 @@ def _validate_analysis(
         valid_scorers.append(scorer)
     data["touchdown_scorers"] = valid_scorers
     scorers = valid_scorers
+    if len(scorers) != 3:
+        raise RuntimeError(
+            f"AI response must contain exactly three valid touchdown candidates after sanitization; received {len(scorers)}."
+        )
 
     # An invalid raw underdog row is not usable analysis: only count it
     # after _sanitize_underdog_analysis has retained a valid assessment.
@@ -943,6 +947,10 @@ def _validate_analysis(
                     "AI suggested a player prop for someone not found on either current ESPN roster: "
                     + str(item.get("player_or_team", ""))
                 )
+    if len(picks) != 5:
+        raise RuntimeError(
+            f"AI response must contain exactly five betting opportunities; received {len(picks)}."
+        )
     for item in scorers:
         probability = float(item.get("estimated_td_probability", -1))
         confidence = int(item.get("confidence", 0))
@@ -1009,6 +1017,8 @@ def _validate_analysis(
 
     if not isinstance(data.get("data_gaps", []), list):
         raise RuntimeError("AI data_gaps must be a list.")
+    if len(data.get("data_gaps", [])) > 4:
+        raise RuntimeError("AI response may contain no more than four data gaps.")
 
 
 
@@ -1569,27 +1579,43 @@ def _filter_game_level_picks(
     return gaps
 
 
-def _filter_free_tier_game_picks(data: dict[str, Any]) -> list[str]:
-    """Keep at most one full-game recommendation; reject partial-game markets."""
-    gaps = []
-    retained = []
-    game_pick_kept = False
-    partial_game_pattern = re.compile(
-        r"\b(?:1st|first)[- ]?(?:half|quarter|qtr)|\b(?:1h|1q)\b|"
-        r"\b(?:first[- ]half|first[- ]quarter)\b",
+def _filter_partial_period_game_picks(data: dict[str, Any]) -> list[str]:
+    """Remove quarter/half game markets before quote matching can normalize their labels."""
+    period_pattern = re.compile(
+        r"(?<![a-z0-9])(?:"
+        r"(?:1st|2nd|3rd|4th|first|second|third|fourth)[- ]?(?:half|quarter|qtr)"
+        r"|(?:[1-4]q|q[1-4]|[1-2]h|h[1-2])"
+        r")(?![a-z0-9])",
         re.IGNORECASE,
     )
+    retained = []
+    gaps = []
     for pick in data.get("picks", []):
         if not isinstance(pick, dict) or pick.get("market_type") != "Game Prop":
             retained.append(pick)
             continue
-        description = " ".join(str(pick.get(field) or "") for field in (
-            "bet_description", "play_threshold", "market_line"
-        ))
-        if partial_game_pattern.search(description):
+        original_market_text = " ".join(
+            str(pick.get(field) or "")
+            for field in ("bet_description", "play_threshold", "market_line")
+        )
+        if period_pattern.search(original_market_text):
             gaps.append(
                 f"Removed partial-game recommendation {pick.get('bet_description')}: free tier supports full-game markets only."
             )
+            continue
+        retained.append(pick)
+    data["picks"] = retained
+    return gaps
+
+
+def _filter_free_tier_game_picks(data: dict[str, Any]) -> list[str]:
+    """Keep at most one full-game recommendation; reject partial-game markets."""
+    gaps = _filter_partial_period_game_picks(data)
+    retained = []
+    game_pick_kept = False
+    for pick in data.get("picks", []):
+        if not isinstance(pick, dict) or pick.get("market_type") != "Game Prop":
+            retained.append(pick)
             continue
         if game_pick_kept:
             gaps.append(
@@ -1895,7 +1921,7 @@ def _merge_provider_analyses(
         int(item.get("model_votes", 0)), int(item.get("confidence", 0)),
         float(item.get("estimated_td_probability", 0)),
     ), reverse=True)
-    data["touchdown_scorers"] = scorers[:3]
+    data["touchdown_scorers"] = scorers[:5]
 
     impacts = []
     seen_impacts = set()
@@ -1916,7 +1942,14 @@ def _merge_provider_analyses(
             if gap and str(gap) not in gaps:
                 gaps.append(str(gap))
     data["injury_impact"] = impacts[:5]
-    data["data_gaps"] = gaps[:6]
+    data["data_gaps"] = sorted(
+        gaps,
+        key=lambda gap: (
+            0 if "quality shortfall" in gap.casefold() else
+            1 if any(term in gap.casefold() for term in ("removed", "unverified", "injury", "availability", "market")) else 2,
+            gap.casefold(),
+        ),
+    )[:4]
     data["ensemble_provider_names"] = [name for _result, name in provider_results]
     data["ensemble_primary_provider"] = primary_name
     return data, primary_name
@@ -1931,6 +1964,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         (base / "NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
         + "\n\nQUALITY REVIEW CHECKLIST\n"
         + (base / "PROBABILITY_REVIEW.md").read_text(encoding="utf-8")
+        + "\n\nREQUIRED JSON OUTPUT SCHEMA (follow every required field and type exactly):\n"
+        + json.dumps(ANALYSIS_SCHEMA, ensure_ascii=False, separators=(",", ":"))
     )
     matchup = f"{game['Away Team']} at {game['Home Team']}"
     team_names = (str(game["Away Team"]), str(game["Home Team"]))
@@ -2053,7 +2088,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         team_names, player_usage=player_usage, news_evidence_text=news_evidence_text
     )
     market_gaps = _separate_unverified_player_props(data, research)
-    game_market_gaps = _filter_game_level_picks(data, game, research, team_names)
+    game_market_gaps = _filter_partial_period_game_picks(data)
+    game_market_gaps.extend(_filter_game_level_picks(data, game, research, team_names))
     game_market_gaps.extend(_filter_free_tier_game_picks(data))
     contradiction_gaps = _remove_contradictory_period_game_picks(data, team_names)
     quality_gaps = (
@@ -2067,13 +2103,24 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data.get("picks", []), team_names
     )
     data["picks"] = picks
+    if len(picks) < 5:
+        data["analysis_quality_status"] = "DEGRADED"
+        shortfall = (
+            f"QUALITY SHORTFALL: Only {len(picks)} of 5 betting opportunities survived independent quote, "
+            "availability, usage, period-market, and correlation checks. Rejected picks were not restored; "
+            "treat this matchup as a limited slate."
+        )
+        data.setdefault("data_gaps", []).insert(0, shortfall)
+        data["data_gaps"] = list(dict.fromkeys(data["data_gaps"]))[:4]
+    else:
+        data["analysis_quality_status"] = "COMPLETE"
     if removed_correlated:
         data.setdefault("data_gaps", []).append(
             "Overlapping same-team moneyline/spread recommendations were deduplicated; only the higher-confidence option was retained."
         )
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 15
+    data["analysis_version"] = 16
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
