@@ -600,7 +600,7 @@ class ProviderFallbackTests(unittest.TestCase):
         system_prompt, user_prompt = prompt_factory("gemini")
         self.assertIn("exactly five ranked VERIFIED PLAYER PROPS", system_prompt)
         self.assertIn("Return exactly five ranked PLAYER PROPS", user_prompt)
-        self.assertIn("exact player, market, side, point, price and sportsbook quote", user_prompt)
+        self.assertIn("Every one of the five must match an exact supplied Odds API player", user_prompt)
         self.assertIn("Do not produce any game-level recommendation", user_prompt)
         self.assertNotIn("Model-only leans remain separate", user_prompt)
         self.assertIn("CURRENT INJURY EVIDENCE", user_prompt)
