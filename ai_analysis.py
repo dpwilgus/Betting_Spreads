@@ -57,7 +57,7 @@ def _bounded_research_text(
         if (upper.startswith("ODDS QUOTES RETRIEVED")
                 or upper.startswith("THE ODDS API VERIFIED PLAYER-PROP QUOTES")
                 or upper.startswith("THE ODDS API VERIFIED FULL-GAME SPORTSBOOK MARKETS")):
-            priority = -1
+            priority = -2
         elif upper.startswith("RESEARCH SOURCE INDEX"):
             priority = -1
         elif (upper.startswith("HEADER") or upper.startswith("INJURIES:")
@@ -160,7 +160,9 @@ def _bounded_research_text(
         section for section in kept
         if section.startswith("RESEARCH SOURCE INDEX")
     ), "")
-    if retained_index:
+    if retained_index or any(
+        section.startswith("ESPN CURRENT-SEASON PLAYER GAME LOGS") for section in kept
+    ):
         filtered_kept = []
         for section in kept:
             if section.startswith("ESPN CURRENT-SEASON PLAYER GAME LOGS"):
