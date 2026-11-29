@@ -1411,12 +1411,27 @@ def _team_schedule(team_id: str, season: int) -> dict[str, Any]:
 
 @lru_cache(maxsize=32)
 def _team_ats_record(team_id: str, season: int) -> dict[str, Any]:
-    """Fetch ESPN's season against-the-spread record feed for one team."""
+    """Fetch ESPN's season ATS feed and resolve its first level of record references."""
     url = (
         "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
         f"seasons/{season}/types/2/teams/{team_id}/ats?limit=100"
     )
-    return _get_json(url, timeout=20)
+    payload = _get_json(url, timeout=20)
+    items = payload.get("items", []) if isinstance(payload, dict) else []
+    expanded = []
+    for item in items[:20] if isinstance(items, list) else []:
+        ref = item.get("$ref") if isinstance(item, dict) else None
+        if ref:
+            try:
+                expanded.append(_get_json(ref, timeout=12))
+            except Exception:
+                continue
+        else:
+            expanded.append(item)
+    if expanded:
+        payload = dict(payload)
+        payload["items"] = expanded
+    return payload
 
 
 def _extract_recent_team_results(
@@ -1480,10 +1495,16 @@ def _extract_ats_summaries(payload: Any) -> list[dict[str, str]]:
 
     def walk(value: Any, path: str = "") -> None:
         if isinstance(value, dict):
-            label = str(
+            label_value = (
                 value.get("name") or value.get("displayName")
-                or value.get("type") or value.get("label") or path
+                or value.get("label") or value.get("type") or path
             )
+            if isinstance(label_value, dict):
+                label_value = (
+                    label_value.get("name") or label_value.get("displayName")
+                    or label_value.get("abbreviation") or path
+                )
+            label = str(label_value)
             for key in ("summary", "displayValue", "record", "value"):
                 candidate = value.get(key)
                 if isinstance(candidate, str) and record_pattern.search(candidate):
