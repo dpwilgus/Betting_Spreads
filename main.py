@@ -22,6 +22,7 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
 
 from ai_analysis import analyze_game
+from game_level_stats import build_statistical_game_analysis
 from live_research import collect_game_research, reset_research_cache
 from ai_providers import ensure_configured, get_provider_usage_stats, reset_provider_run_state
 from sportsbook_odds import (
@@ -673,7 +674,8 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
         and all(item.get("market_source") and item.get("market_line") for item in cached["touchdown_scorers"])
         and len(cached["picks"]) == 5
         and all(item.get("market_source") and item.get("market_line") and "NOT VERIFIED" not in item.get("market_line", "") for item in cached["picks"])
-        and cached.get("analysis_version") == 17
+        and cached.get("analysis_version") == 18
+        and isinstance(cached.get("statistical_game_analysis"), dict)
         and cached.get("analysis_quality_status") == "COMPLETE"
         and isinstance(cached.get("player_research_summary"), list)
         and bool(cached.get("ai_provider"))
@@ -864,10 +866,21 @@ def main() -> int:
                             research["research_text"] += f"\n\nTHE ODDS API UNAVAILABLE: {odds_exc}. Do not claim sportsbook quotes are verified."
                         analysis = analyze_game(game, research)
                         _save_cached_analysis(game, analysis)
+                    if research:
+                        analysis["statistical_game_analysis"] = build_statistical_game_analysis(
+                            game, research
+                        )
+                        analysis["team_statistics"] = research.get("team_statistics", {})
+                        analysis["team_recent_results"] = research.get("team_recent_results", {})
+                        analysis["team_ats_records"] = research.get("team_ats_records", {})
+                        analysis["verified_sportsbook_game_markets"] = research.get(
+                            "verified_sportsbook_game_markets", []
+                        )
+                        _save_cached_analysis(game, analysis)
                     analyses.append(analysis)
                 except Exception as exc:
                     failures.append(f"{matchup}: {exc}")
-                    analyses.append({
+                    fallback_analysis = {
                         "summary": (
                             "AI analysis was unavailable. Independent NFL research was collected "
                             "where possible; see the research evidence and source links below."
@@ -882,7 +895,12 @@ def main() -> int:
                         "independent_research": research.get("research_text", "") if research else "",
                         "ai_provider": "Unavailable",
                         "research_mode": "independent_research_only" if research else "unavailable",
-                    })
+                    }
+                    if research:
+                        fallback_analysis["statistical_game_analysis"] = build_statistical_game_analysis(
+                            game, research
+                        )
+                    analyses.append(fallback_analysis)
         finally:
             progress_window.close()
 
