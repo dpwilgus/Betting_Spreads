@@ -61,6 +61,7 @@ class StatisticalGameAnalysisTests(unittest.TestCase):
         )
         self.assertTrue(result["teams"][0]["ats_season"].startswith("7-3-0"))
         self.assertTrue(result["teams"][0]["ats_last5"].startswith("4-1-0"))
+        self.assertIn("vs", result["teams"][0]["last5_results"])
 
     def test_spread_and_total_recommendations_use_verified_market_quotes(self):
         result = build_statistical_game_analysis(self.game, self.research)
