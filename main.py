@@ -238,7 +238,12 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         "Statistical Rationale", "Risk Factors", "Data Quality",
     ]
     picks = analysis.get("picks", [])
-    player_props = [pick for pick in picks if pick.get("market_type") == "Player Prop"]
+    player_props = [
+        pick for pick in picks
+        if pick.get("market_type") == "Player Prop"
+        and pick.get("market_source") and pick.get("market_line")
+        and "NOT VERIFIED" not in str(pick.get("market_line") or "")
+    ]
 
     def write_pick_section(start_row, title, items, empty_message):
         sheet.cell(start_row, 1, title)
@@ -343,7 +348,11 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         "Estimated TD Probability", "Confidence (1–10)", "Rationale", "Risk Factors"]
     for col, value in enumerate(td_headers, 1):
         _style_header(sheet.cell(td_start + 1, col, value))
-    scorers = analysis.get("touchdown_scorers", [])
+    scorers = [
+        scorer for scorer in analysis.get("touchdown_scorers", [])
+        if scorer.get("market_source") and scorer.get("market_line")
+        and "NOT VERIFIED" not in str(scorer.get("market_line") or "")
+    ]
     if not scorers:
         sheet.merge_cells(start_row=td_start + 2, start_column=1, end_row=td_start + 2, end_column=11)
         sheet.cell(td_start + 2, 1, "No touchdown scorer met the evidence threshold.")
@@ -511,7 +520,13 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
     for game, analysis in zip(games, analyses):
         matchup = f"{game.get('Away Team', 'Away')} at {game.get('Home Team', 'Home')}"
         for pick in analysis.get("picks", []):
-            if not isinstance(pick, dict):
+            if (
+                not isinstance(pick, dict)
+                or pick.get("market_type") != "Player Prop"
+                or not pick.get("market_source")
+                or not pick.get("market_line")
+                or "NOT VERIFIED" in str(pick.get("market_line") or "")
+            ):
                 continue
             confidence = int(pick.get("confidence", 0) or 0)
             probability = float(pick.get("estimated_hit_probability", 0) or 0)
@@ -519,7 +534,7 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
             quality_bonus = {"Strong": 3, "Moderate": 2, "Limited": 0}.get(quality, 0)
             market_type = str(pick.get("market_type", ""))
             line = str(pick.get("market_line", "Not verified"))
-            if " — " in line and market_type in {"Player Prop", "Game Prop"}:
+            if pick.get("market_source") and line and "NOT VERIFIED" not in line:
                 verification = "Sportsbook quote verified"
             elif market_type == "Game Prop" and "NOT VERIFIED" in line:
                 verification = "Model-only period line — not sportsbook verified"
