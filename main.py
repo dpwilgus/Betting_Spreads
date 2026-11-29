@@ -275,7 +275,65 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         12, "VERIFIED PLAYER PROPS (SPORTSBOOK LINE REQUIRED)", player_props,
         "No verified sportsbook player-prop lines were available for this matchup."
     )
-    td_start = next_pick_row + 1
+    stats = analysis.get("statistical_game_analysis", {})
+    stats_start = next_pick_row + 1
+    sheet.cell(stats_start, 1, "STATISTICAL GAME-LEVEL ANALYSIS — NO AI PICKS")
+    sheet.cell(stats_start, 1).font = white_bold
+    sheet.cell(stats_start, 1).fill = navy
+    sheet.merge_cells(start_row=stats_start, start_column=1, end_row=stats_start, end_column=11)
+    methodology = stats.get("methodology") or (
+        "Statistical projection unavailable: recent scoring, season averages, or sportsbook market data was incomplete."
+    )
+    sheet.merge_cells(
+        start_row=stats_start + 1, start_column=1,
+        end_row=stats_start + 1, end_column=11,
+    )
+    sheet.cell(stats_start + 1, 1, methodology)
+    sheet.cell(stats_start + 1, 1).alignment = Alignment(wrap_text=True, vertical="top")
+    stat_headers = [
+        "Team", "Season PPG", "Season PA/G", "Last 5 PPG",
+        "Last 5 PA/G", "ATS Season", "ATS Last 5", "Projected Points",
+    ]
+    for col, value in enumerate(stat_headers, 1):
+        _style_header(sheet.cell(stats_start + 3, col, value))
+    stat_teams = stats.get("teams", []) if isinstance(stats, dict) else []
+    projected_values = [
+        stats.get("projected_away_points"), stats.get("projected_home_points")
+    ] if isinstance(stats, dict) else []
+    for index, team_stats in enumerate(stat_teams[:2]):
+        values = [
+            team_stats.get("team", ""),
+            team_stats.get("season_points_for_per_game"),
+            team_stats.get("season_points_allowed_per_game"),
+            team_stats.get("last5_points_for_per_game"),
+            team_stats.get("last5_points_allowed_per_game"),
+            team_stats.get("ats_season", "Unavailable"),
+            team_stats.get("ats_last5", "Unavailable"),
+            projected_values[index] if index < len(projected_values) else None,
+        ]
+        for col, value in enumerate(values, 1):
+            cell = sheet.cell(stats_start + 4 + index, col, value if value is not None else "Unavailable")
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            cell.border = Border(bottom=thin_gray)
+    summary_row = stats_start + 7
+    projected_total = stats.get("projected_total") if isinstance(stats, dict) else None
+    summary_lines = [
+        f"Projected score: {game.get('Away Team')} {stats.get('projected_away_points', 'Unavailable')} — "
+        f"{game.get('Home Team')} {stats.get('projected_home_points', 'Unavailable')} | "
+        f"Projected combined total: {projected_total if projected_total is not None else 'Unavailable'}",
+        f"Spread: {stats.get('spread_market', 'Unavailable')} | "
+        f"Model edge: {stats.get('spread_edge_points', 'Unavailable')} | "
+        f"Statistical read: {stats.get('spread_recommendation', 'Unavailable')}",
+        f"Total: {stats.get('total_market', 'Unavailable')} | "
+        f"Model edge: {stats.get('total_edge_points', 'Unavailable')} | "
+        f"Statistical read: {stats.get('total_recommendation', 'Unavailable')}",
+    ]
+    for offset, line in enumerate(summary_lines):
+        row = summary_row + offset
+        sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=11)
+        sheet.cell(row, 1, line)
+        sheet.cell(row, 1).alignment = Alignment(wrap_text=True, vertical="top")
+    td_start = summary_row + len(summary_lines) + 1
     sheet.cell(td_start, 1, "ANYTIME TOUCHDOWN SCORERS")
     sheet.cell(td_start, 1).font = white_bold
     sheet.cell(td_start, 1).fill = navy
