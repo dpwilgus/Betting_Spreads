@@ -1,0 +1,84 @@
+import unittest
+
+from game_level_stats import build_statistical_game_analysis
+
+
+class StatisticalGameAnalysisTests(unittest.TestCase):
+    def setUp(self):
+        self.game = {"Away Team": "Away Team", "Home Team": "Home Team"}
+        self.research = {
+            "team_statistics": {
+                "Away Team": {"categories": {
+                    "general": [{"name": "gamesPlayed", "value": "10"}],
+                    "scoring": [{"name": "pointsPerGame", "value": "24.0"}],
+                    "defensive": [{"name": "pointsAllowed", "value": "225"}],
+                }},
+                "Home Team": {"categories": {
+                    "general": [{"name": "gamesPlayed", "value": "10"}],
+                    "scoring": [{"name": "pointsPerGame", "value": "21.0"}],
+                    "defensive": [{"name": "pointsAllowed", "value": "250"}],
+                }},
+            },
+            "team_recent_results": {
+                "Away Team": [
+                    {"team_score": 26, "opponent_score": 23} for _ in range(5)
+                ],
+                "Home Team": [
+                    {"team_score": 19, "opponent_score": 24} for _ in range(5)
+                ],
+            },
+            "team_ats_records": {
+                "Away Team": [
+                    {"label": "Overall ATS", "record": "7-3-0"},
+                    {"label": "Last 5 ATS", "record": "4-1-0"},
+                ],
+                "Home Team": [
+                    {"label": "Overall ATS", "record": "5-5-0"},
+                    {"label": "Last 5 ATS", "record": "2-3-0"},
+                ],
+            },
+            "verified_sportsbook_game_markets": [
+                {
+                    "market_key": "spreads", "player": "Away Team",
+                    "point": 3.5, "line": "Away Team +3.5", "price": "-110",
+                    "sportsbook": "DraftKings",
+                },
+                {
+                    "market_key": "totals", "player": "Game Total",
+                    "side": "Over", "point": 45.5, "price": "-110",
+                    "sportsbook": "DraftKings",
+                },
+            ],
+        }
+
+    def test_projection_uses_season_and_last_five_form(self):
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertIsNotNone(result["projected_away_points"])
+        self.assertIsNotNone(result["projected_home_points"])
+        self.assertAlmostEqual(
+            result["projected_away_points"],
+            round((0.6 * 24 + 0.4 * 26 + 0.6 * 25 + 0.4 * 23) / 2, 1),
+        )
+        self.assertEqual(result["teams"][0]["ats_season"], "7-3-0")
+        self.assertEqual(result["teams"][0]["ats_last5"], "4-1-0")
+
+    def test_spread_and_total_recommendations_use_verified_market_quotes(self):
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertIn("DraftKings", result["spread_market"])
+        self.assertIn("DraftKings", result["total_market"])
+        self.assertIn("model edge", result["spread_recommendation"])
+        self.assertIsNotNone(result["total_edge_points"])
+
+    def test_missing_market_quotes_never_creates_a_bet(self):
+        self.research["verified_sportsbook_game_markets"] = []
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertIn("No statistical spread recommendation", result["spread_recommendation"])
+        self.assertIn("No statistical total recommendation", result["total_recommendation"])
+
+    def test_statistical_section_is_explicitly_non_ai(self):
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertIn("No AI-generated game-level analysis", result["methodology"])
+
+
+if __name__ == "__main__":
+    unittest.main()
