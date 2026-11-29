@@ -599,8 +599,10 @@ class ProviderFallbackTests(unittest.TestCase):
         prompt_factory = generate.call_args.kwargs["prompt_factory"]
         system_prompt, user_prompt = prompt_factory("gemini")
         self.assertIn("exactly five ranked betting opportunities", system_prompt)
-        self.assertIn("The primary objective is to identify the strongest VERIFIED PLAYER PROPS", user_prompt)
-        self.assertIn("Model-only leans remain separate", user_prompt)
+        self.assertIn("Return exactly five ranked PLAYER PROPS", user_prompt)
+        self.assertIn("exact player, market, side, point, price and sportsbook quote", user_prompt)
+        self.assertIn("Do not produce any game-level recommendation", user_prompt)
+        self.assertNotIn("Model-only leans remain separate", user_prompt)
         self.assertIn("CURRENT INJURY EVIDENCE", user_prompt)
         self.assertIn("THE ODDS API VERIFIED PLAYER-PROP QUOTES", user_prompt)
         self.assertIn("Evaluate the full quoted candidate pool", user_prompt)
