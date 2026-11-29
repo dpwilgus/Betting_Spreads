@@ -43,7 +43,7 @@ def _season_scoring(team_stats: dict[str, Any]) -> tuple[float | None, float | N
     if points_allowed is None:
         raw_allowed = _team_stat(team_stats, "defensive", ("pointsAllowed",))
         if raw_allowed is not None:
-            points_allowed = raw_allowed / games if games and raw_allowed > games * 50 else raw_allowed
+            points_allowed = raw_allowed / games if games and raw_allowed > games * 10 else raw_allowed
     return ppg, points_allowed
 
 
