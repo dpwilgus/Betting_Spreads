@@ -1040,7 +1040,7 @@ def _confirmed_starting_qb_news(
         if opponent_tokens[0]:
             opponent_tokens.append(opponent_tokens[0].split()[-1])
         opponent_mentioned = any(
-            token and re.search(r"\\b" + re.escape(token) + r"\\b", text, flags=re.I)
+            token and re.search(r"\b" + re.escape(token) + r"\b", text, flags=re.I)
             for token in opponent_tokens
         )
         player_clause = next((
@@ -1048,13 +1048,13 @@ def _confirmed_starting_qb_news(
             if re.search(re.escape(player_name), clause, flags=re.I)
         ), "")
         positive_start = re.search(
-            r"\\b(?:will start|to start|set to start|expected to start|will be starting|"
+            r"\b(?:will start|to start|set to start|expected to start|will be starting|"
             r"named (?:the )?starter|named .*starting quarterback|starting quarterback|"
-            r"starting QB|start Sunday|start this week)\\b",
+            r"starting QB|start Sunday|start this week)\b",
             player_clause, flags=re.I,
         )
         negative_start = re.search(
-            r"\\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\\b.{0,35}\\bstart(?:ing)?\\b",
+            r"\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\b.{0,35}\bstart(?:ing)?\b",
             player_clause, flags=re.I,
         )
         if opponent_mentioned and positive_start and not negative_start:
