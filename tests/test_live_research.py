@@ -9,6 +9,8 @@ from live_research import (
     _compact_tree,
     _core_team_injuries,
     _extract_depth_chart_ids,
+    _extract_recent_team_results,
+    _extract_ats_summaries,
     _select_research_players,
     collect_game_research,
     reset_research_cache,
@@ -25,6 +27,41 @@ class LiveResearchTests(unittest.TestCase):
         self.assertIn("confirmed_starting_qbs", result)
         self.assertIn("RESEARCH SOURCE INDEX", result["research_text"])
         self.assertTrue(any(source["url"].endswith("/scoreboard") for source in result["sources"]))
+
+    def test_recent_team_results_extract_completed_scores_only(self):
+        payload = {"events": [{
+            "date": "2026-11-22T18:00Z",
+            "competitions": [{
+                "status": {"type": {"state": "post"}},
+                "competitors": [
+                    {"team": {"id": "18", "displayName": "Saints"}, "score": "24", "homeAway": "home"},
+                    {"team": {"id": "4", "displayName": "Falcons"}, "score": "17", "homeAway": "away"},
+                ],
+            }],
+        }, {
+            "date": "2026-11-29T18:00Z",
+            "competitions": [{
+                "status": {"type": {"state": "pre"}},
+                "competitors": [
+                    {"team": {"id": "18", "displayName": "Saints"}, "score": "0"},
+                    {"team": {"id": "4", "displayName": "Falcons"}, "score": "0"},
+                ],
+            }],
+        }]}
+        result = _extract_recent_team_results(payload, "18")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["team_score"], 24)
+        self.assertEqual(result[0]["opponent_score"], 17)
+        self.assertEqual(result[0]["result"], "W")
+
+    def test_ats_summary_extractor_keeps_season_and_last_five_records(self):
+        payload = {"records": [
+            {"name": "Overall ATS", "summary": "7-4-0"},
+            {"name": "Last 5 ATS", "summary": "3-2-0"},
+        ]}
+        result = _extract_ats_summaries(payload)
+        self.assertEqual(result[0]["record"], "7-4-0")
+        self.assertEqual(result[1]["record"], "3-2-0")
 
     def test_depth_chart_string_positions_preserve_true_qb1_order(self):
         roster = [
