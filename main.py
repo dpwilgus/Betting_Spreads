@@ -26,7 +26,7 @@ from game_level_stats import build_statistical_game_analysis
 from live_research import collect_game_research, reset_research_cache
 from ai_providers import ensure_configured, get_provider_usage_stats, reset_provider_run_state
 from sportsbook_odds import (
-    fetch_event_quotes, PASS1_MARKETS, PASS2_TD_MARKETS, GAME_MARKETS,
+    fetch_event_quotes, PASS1_MARKETS, PASS2_TD_MARKETS, SUPPLEMENTAL_PLAYER_MARKETS, GAME_MARKETS,
     summarize_quotes, ensure_api_key_configured, research_supports_first_td,
 )
 from game_selector import select_games_gui
@@ -458,8 +458,23 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
     requested_markets = tuple(dict.fromkeys((*GAME_MARKETS, *PASS1_MARKETS)))
     pass1 = fetch_event_quotes(game, requested_markets)
     quotes = list(pass1.get("quotes", []))
-    pass2_status = "not_eligible"
+    pass2_status = "not_needed"
     pass2_usage = {}
+    primary_player_quotes = [q for q in quotes if q.get("market_type") == "player"]
+    primary_selection_keys = {
+        (
+            str(q.get("player") or "").casefold(),
+            str(q.get("market_key") or ""),
+            str(q.get("side") or "").casefold(),
+            str(q.get("point") or q.get("line") or ""),
+        )
+        for q in primary_player_quotes
+    }
+    if len(primary_selection_keys) < 5:
+        supplemental = fetch_event_quotes(game, SUPPLEMENTAL_PLAYER_MARKETS)
+        quotes.extend(supplemental.get("quotes", []))
+        pass2_status = supplemental.get("status", "unknown")
+        pass2_usage = supplemental.get("usage", {})
     if research_supports_first_td(research.get("research_text", "")):
         pass2 = fetch_event_quotes(game, PASS2_TD_MARKETS)
         quotes.extend(pass2.get("quotes", []))
@@ -481,11 +496,8 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
         for items in candidate_lists:
             if index < len(items):
                 candidate_names.append(items[index])
-    roster_lists = list(research.get("rosters", {}).values())
-    for index in range(max((len(items) for items in roster_lists), default=0)):
-        for items in roster_lists:
-            if index < len(items):
-                candidate_names.append(str(items[index]))
+    # Never broaden prop eligibility to every rostered player. Only players
+    # selected from the current depth chart and role research are considered.
     candidate_names = list(dict.fromkeys(candidate_names))
     research["verified_player_prop_markets"] = player_quotes
     research["verified_sportsbook_game_markets"] = game_quotes
