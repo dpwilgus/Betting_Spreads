@@ -1278,8 +1278,8 @@ def _separate_unverified_player_props(
         pick["market_retrieved_at"] = matched["retrieved_at"]
         actionable.append(pick)
     data["picks"] = actionable
-    data.pop("model_only_picks", None)
-    data.pop("sneaky_props", None)
+    data["model_only_picks"] = []
+    data["sneaky_props"] = []
     return gaps
 
 
