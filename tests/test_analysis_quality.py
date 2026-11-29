@@ -137,7 +137,7 @@ class AnalysisQualityTests(unittest.TestCase):
         ]}
         _separate_unverified_player_props(data, research)
         self.assertEqual(data["picks"], [])
-        self.assertEqual(len(data["model_only_picks"]), 1)
+        self.assertEqual(data["model_only_picks"], [])
 
         data = {"picks": [self._prop_pick("89.5")], "sneaky_props": []}
         research = {"verified_player_prop_markets": [
