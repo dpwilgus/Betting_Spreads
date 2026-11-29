@@ -722,6 +722,25 @@ def _load_cached_analysis(game: dict) -> dict:
 
 
 
+def filter_sunday_games(games: list[dict], enabled: bool = True) -> list[dict]:
+    """Keep games whose kickoff date is Sunday in US Eastern time."""
+    if not enabled:
+        return games
+    sunday_games = []
+    for game in games:
+        kickoff = str(game.get("event_start_utc") or "").strip()
+        try:
+            kickoff_dt = datetime.fromisoformat(kickoff.replace("Z", "+00:00"))
+            is_sunday = kickoff_dt.astimezone(ET).weekday() == 6
+        except (ValueError, AttributeError):
+            is_sunday = str(game.get("Game Date (ET)", "")).strip().casefold().startswith("sun")
+        if is_sunday:
+            sunday_games.append(game)
+    if not sunday_games:
+        raise ValueError("No Sunday games were found in the selected NFL week.")
+    return sunday_games
+
+
 def filter_requested_matchup(games: list[dict], arguments: list[str]) -> list[dict]:
     """Optionally limit an update to one named matchup for focused testing."""
     if "--matchup" not in arguments:
@@ -791,15 +810,16 @@ def main() -> int:
         selected_week = requested_week(sys.argv[1:])
         data = fetch_scoreboard(week=selected_week)
         games, season, week = extract_games(data)
+        games = filter_sunday_games(games, "--sunday-only" in sys.argv[1:])
         games = filter_requested_matchup(games, sys.argv[1:])
         command_args = sys.argv[1:]
-        if not any(flag in command_args for flag in ('--matchup', '--week', '--reuse-cache', '--refresh-incomplete', '--no-gui')):
+        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui')):
             games = select_games_gui(games)
         if not reuse_cache:
             ensure_configured()
             cli_mode = any(
                 flag in command_args
-                for flag in ("--matchup", "--week", "--refresh-incomplete", "--no-gui")
+                for flag in ("--matchup", "--week", "--sunday-only", "--refresh-incomplete", "--no-gui")
             )
             ensure_api_key_configured(use_gui=not cli_mode)
         analyses = []

@@ -5,6 +5,7 @@ from main import (
     _cached_analysis_is_complete,
     _write_matchup_sheet,
     filter_requested_matchup,
+    filter_sunday_games,
     requested_week,
     scoreboard_url,
 )
@@ -67,6 +68,22 @@ class MatchupFilterTests(unittest.TestCase):
         cached["picks"].append({})
         cached["analysis_quality_status"] = "DEGRADED"
         self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_sunday_only_filter_uses_eastern_kickoff_date(self):
+        games = [
+            {"Away Team": "Sunday Early", "Home Team": "Sunday Home",
+             "event_start_utc": "2026-11-29T18:00:00Z"},
+            {"Away Team": "Sunday Night", "Home Team": "Sunday Night Home",
+             "event_start_utc": "2026-11-30T01:20:00Z"},
+            {"Away Team": "Monday", "Home Team": "Monday Home",
+             "event_start_utc": "2026-11-30T06:15:00Z"},
+        ]
+        selected = filter_sunday_games(games, enabled=True)
+        self.assertEqual(
+            [game["Away Team"] for game in selected],
+            ["Sunday Early", "Sunday Night"],
+        )
+        self.assertEqual(filter_sunday_games(games, enabled=False), games)
 
     def test_filter_selects_one_matchup_case_insensitively(self):
         result = filter_requested_matchup(self.games, ["--matchup", "patriots at lions"])

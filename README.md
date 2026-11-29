@@ -171,3 +171,10 @@ The compact free-tier workbook focuses on five ranked betting opportunities, exa
 
 To opt into the more expensive multi-provider ensemble when desired, set `BETTING_AI_ENSEMBLE=1` before launching. Without that setting, configured providers remain available as automatic fallbacks. The research prompt budget is capped at 24,000 characters, while prioritizing verified quotes, injury/news, and balanced player usage evidence.
 
+### Run only the Sunday slate
+
+To analyze only games kicking off on Sunday in Eastern Time (excluding Thursday, Friday, and Monday games in the same NFL week):
+
+```bash
+python main.py --week 12 --sunday-only
+```
