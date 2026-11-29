@@ -47,6 +47,21 @@ def _season_scoring(team_stats: dict[str, Any]) -> tuple[float | None, float | N
     return ppg, points_allowed
 
 
+def _recent_results_label(results: list[dict[str, Any]]) -> str:
+    rows = [
+        row for row in results
+        if isinstance(row, dict)
+        and _number(row.get("team_score")) is not None
+        and _number(row.get("opponent_score")) is not None
+    ][:5]
+    if not rows:
+        return "Unavailable"
+    return "; ".join(
+        f"{row.get('result', '?')} {row.get('team_score'):g}-{row.get('opponent_score'):g} vs {row.get('opponent', 'Unknown')}"
+        for row in rows
+    )
+
+
 def _recent_scoring(results: list[dict[str, Any]]) -> tuple[float | None, float | None]:
     rows = [
         row for row in results
@@ -130,9 +145,9 @@ def build_statistical_game_analysis(
     for name in names:
         stats = team_stats.get(name, {}) if isinstance(team_stats, dict) else {}
         season_for, season_against = _season_scoring(stats if isinstance(stats, dict) else {})
-        recent_for, recent_against = _recent_scoring(
-            recent_results.get(name, []) if isinstance(recent_results, dict) else []
-        )
+        recent_rows = recent_results.get(name, []) if isinstance(recent_results, dict) else []
+        recent_for, recent_against = _recent_scoring(recent_rows)
+        recent_results_label = _recent_results_label(recent_rows)
         ats_season, ats_last5 = _ats_records(
             ats_data.get(name, []) if isinstance(ats_data, dict) else []
         )
@@ -142,6 +157,7 @@ def build_statistical_game_analysis(
             "season_points_allowed_per_game": season_against,
             "last5_points_for_per_game": recent_for,
             "last5_points_allowed_per_game": recent_against,
+            "last5_results": recent_results_label,
             "ats_season": ats_season,
             "ats_last5": ats_last5,
         })
