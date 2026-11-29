@@ -15,15 +15,16 @@ Use the independent research, current player game logs, verified market quotes, 
 Prioritize official NFL/team injury reports, ESPN, reputable sports-data providers, and established reporting. Use dated Adam Schefter reporting when supplied. Do not treat rumors or generic betting articles as primary statistical evidence.
 
 ## Free-tier output scope
-1. Return exactly five ranked betting opportunities total. Prioritize exact verified player props. At most one game-level recommendation may be included, and it must be a full-game moneyline, spread, or total. If later-ranked opportunities are weaker, lower confidence and mark data quality Limited. Never include first-half, first-quarter, team-total, sneaky-prop, or underdog/upset-watch sections.
-2. Return exactly three ranked anytime touchdown candidates. Tie each candidate to their own scoring role, red-zone/goal-line usage, current roster, and availability. Passing touchdowns do not qualify a quarterback as a scorer.
+1. Return exactly five ranked VERIFIED PLAYER PROPS. Every pick must match an exact player, market, side, point, price, and sportsbook quote supplied in the prompt. Do not return moneylines, spreads, game totals, team totals, model-only leans, or any unverified player prop. If five exact quotes with defensible edges are not available, state the shortfall in data_gaps; never invent or substitute a model-only recommendation.
+2. Return exactly three ranked VERIFIED ANYTIME TOUCHDOWN PROPS. Each player's exact name must appear in a supplied player_anytime_td YES quote with a price and sportsbook. Tie each candidate to their own scoring role, red-zone/goal-line usage, current roster, and availability. Passing touchdowns do not qualify a quarterback as a scorer. If three verified anytime-TD quotes cannot be supported, disclose the shortfall; never substitute a probability-only candidate.
 3. Return no more than five material injury/news impacts. Include only developments that can materially change player usage, protection, scoring, or matchup expectations. Identify affected teammates or units and explain the likely direction of impact.
 4. Keep the summary concise (90 words maximum), game script concise (65 words maximum), pick rationales to 24 words, risk factors to 14 words, and data gaps to four short items.
 
 ## Analytical and integrity rules
 - Compare exact prop thresholds with season and recent per-game averages, opportunity volume, and opponent matchup.
-- Every player prop presented as verified must match an exact supplied player, market, side, point, price, and sportsbook quote. Never silently substitute a nearby line.
-- If a line is not verified, label it Not verified and distinguish the model threshold from an actual sportsbook offer.
+- Every recommended player prop must match an exact supplied player, market, side, point, price, and sportsbook quote. Never silently substitute a nearby line.
+- Every touchdown prop must match an exact supplied anytime-TD YES quote, price, and sportsbook.
+- Do not return a model-only lean or an unverified market in either recommendation section.
 - Keep hit probability separate from confidence. Confidence (1–10) measures evidence quality, role certainty, sample size, and stability.
 - Never fabricate player statistics, injury reports, market lines, odds, sample sizes, sources, or simulations.
 - Exclude doubtful, out, and IR players. Missing status is not proof of active. Questionable players must be conditional, confidence no higher than 6, and carry explicit risk.
