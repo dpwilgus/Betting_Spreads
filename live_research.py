@@ -1040,17 +1040,22 @@ def _confirmed_starting_qb_news(
         # Only promote a news-reported starter when the report explicitly names
         # this matchup's opponent. Generic "will start" headlines may describe
         # a previous game and must not override the current depth chart.
-        opponent_tokens = [str(opponent_name or "").strip()]
-        if opponent_tokens[0]:
-            opponent_tokens.append(opponent_tokens[0].split()[-1])
-        opponent_mentioned = any(
-            token and re.search(r"\b" + re.escape(token) + r"\b", text, flags=re.I)
-            for token in opponent_tokens
-        )
         player_clause = next((
             clause for clause in re.split(r"[.;!?]", text)
             if any(alias and re.search(re.escape(alias), clause, flags=re.I) for alias in player_aliases)
         ), "")
+        opponent_tokens = [str(opponent_name or "").strip()]
+        if opponent_tokens[0]:
+            opponent_tokens.append(opponent_tokens[0].split()[-1])
+        opponent_mentioned = any(
+            token and re.search(
+                r"\b(?:against|vs\.?|versus|at)\s+(?:the\s+)?"
+                + re.escape(token) + r"\b",
+                player_clause,
+                flags=re.I,
+            )
+            for token in opponent_tokens
+        )
         positive_start = re.search(
             r"\b(?:will start|to start|set to start|expected to start|will be starting|"
             r"named (?:the )?starter|named .*starting quarterback|starting quarterback|"
