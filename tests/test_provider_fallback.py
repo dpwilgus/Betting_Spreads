@@ -575,6 +575,53 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertEqual(result, research)
         self.assertFalse(truncated)
 
+    def test_provider_validator_rejects_unquoted_props_when_market_pool_supports_five(self):
+        analysis = valid_analysis()
+        quotes = []
+        for index, pick in enumerate(analysis["picks"]):
+            player = f"Player {index}"
+            pick["player_or_team"] = player
+            pick["bet_description"] = "Over 50.5 receiving yards"
+            pick["play_threshold"] = "Over 50.5"
+            quotes.append({
+                "player": player, "market_key": "player_reception_yds",
+                "market_type": "player", "side": "Over", "point": 50.5,
+                "line": "Over 50.5", "price": "-110", "sportsbook": "DraftKings",
+                "source_url": "https://the-odds-api.com/", "retrieved_at": "2026-11-29T12:00:00Z",
+            })
+        for index, scorer in enumerate(analysis["touchdown_scorers"]):
+            scorer["player"] = f"Scorer {index}"
+            quotes.append({
+                "player": scorer["player"], "market_key": "player_anytime_td",
+                "market_type": "player", "side": "Yes", "line": "Yes",
+                "price": "+250", "sportsbook": "DraftKings",
+                "source_url": "https://the-odds-api.com/", "retrieved_at": "2026-11-29T12:00:00Z",
+            })
+
+        captured = {}
+        game = {
+            "Away Team": "Team A", "Home Team": "Team B",
+            "Game Date (ET)": "Sunday", "Betting Line": "Team A +2.5",
+        }
+        research = {
+            "research_text": "Independent research without structured player logs.",
+            "sources": [],
+            "verified_player_prop_markets": quotes,
+            "verified_sportsbook_game_markets": [],
+        }
+
+        def fake_generate(_system, _user, validator=None, prompt_factory=None):
+            captured["validator"] = validator
+            return [(analysis, "gemini")], [], ["gemini"]
+
+        with patch("ai_analysis.generate_json_ensemble", side_effect=fake_generate):
+            analyze_game(game, research=research)
+
+        invalid = valid_analysis()
+        invalid["picks"][0]["player_or_team"] = "Unquoted Player"
+        with self.assertRaisesRegex(RuntimeError, "does not match an exact supplied sportsbook quote"):
+            captured["validator"](invalid)
+
     def test_analysis_prompt_uses_compact_contract_and_keeps_research(self):
         game = {
             "Away Team": "Los Angeles Chargers", "Home Team": "Baltimore Ravens",
