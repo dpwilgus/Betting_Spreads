@@ -89,7 +89,9 @@ def _ats_display(record: str) -> str:
         return record or "Unavailable"
     wins, losses, pushes = parts
     decisions = wins + losses
-    percentage = (wins / decisions * 100) if decisions else 0.0
+    if decisions == 0:
+        return f"{record} (cover rate unavailable; no decisions, pushes only)"
+    percentage = wins / decisions * 100
     return f"{record} ({percentage:.1f}% covers; pushes excluded)"
 
 
