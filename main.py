@@ -460,7 +460,11 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
     quotes = list(pass1.get("quotes", []))
     pass2_status = "not_needed"
     pass2_usage = {}
-    primary_player_quotes = [q for q in quotes if q.get("market_type") == "player"]
+    primary_player_quotes = [
+        q for q in quotes
+        if q.get("market_type") == "player"
+        and q.get("market_key") not in {"player_anytime_td", "player_1st_td"}
+    ]
     primary_selection_keys = {
         (
             str(q.get("player") or "").casefold(),
@@ -470,16 +474,31 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
         )
         for q in primary_player_quotes
     }
+    supplemental_errors = []
+    td_status = "not_needed"
     if len(primary_selection_keys) < 5:
-        supplemental = fetch_event_quotes(game, SUPPLEMENTAL_PLAYER_MARKETS)
-        quotes.extend(supplemental.get("quotes", []))
-        pass2_status = supplemental.get("status", "unknown")
-        pass2_usage = supplemental.get("usage", {})
+        try:
+            supplemental = fetch_event_quotes(game, SUPPLEMENTAL_PLAYER_MARKETS)
+            quotes.extend(supplemental.get("quotes", []))
+            pass2_status = supplemental.get("status", "unknown")
+            pass2_usage = supplemental.get("usage", {})
+        except Exception as exc:
+            # Supplemental markets are optional: never discard successful pass-1 quotes.
+            supplemental_errors.append(
+                f"player-market supplement failed: {type(exc).__name__}: {exc}"
+            )
+            pass2_status = "supplemental_error"
     if research_supports_first_td(research.get("research_text", "")):
-        pass2 = fetch_event_quotes(game, PASS2_TD_MARKETS)
-        quotes.extend(pass2.get("quotes", []))
-        pass2_status = pass2.get("status", "unknown")
-        pass2_usage = pass2.get("usage", {})
+        try:
+            td_pass = fetch_event_quotes(game, PASS2_TD_MARKETS)
+            quotes.extend(td_pass.get("quotes", []))
+            td_status = td_pass.get("status", "unknown")
+            pass2_usage = td_pass.get("usage", {}) or pass2_usage
+        except Exception as exc:
+            supplemental_errors.append(
+                f"first-TD market supplement failed: {type(exc).__name__}: {exc}"
+            )
+            td_status = "supplemental_error"
 
     player_quotes = [q for q in quotes if q.get("market_type") == "player"]
     game_quotes = [q for q in quotes if q.get("market_type") == "game"]
@@ -523,9 +542,11 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
     research["odds_api_status"] = (
         f"Discovery: {len(available)} listed markets; "
         f"player quotes: {len(player_quotes)}; game quotes: {len(game_quotes)}; "
-        f"Pass 1: {pass1.get('status', 'unknown')}; Pass 2 first TD: {pass2_status}"
+        f"Pass 1: {pass1.get('status', 'unknown')}; "
+        f"player supplement: {pass2_status}; first-TD supplement: {td_status}; "
+        f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
-    research["odds_api_usage"] = pass2_usage or pass1.get("usage", {})
+    research["odds_api_usage"] = pass1.get("usage", {}) or pass2_usage
 
 
 def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10) -> list[dict]:
