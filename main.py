@@ -558,10 +558,9 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
             if (
                 not isinstance(pick, dict)
                 or pick.get("market_type") != "Player Prop"
+                or pick.get("market_quote_verified") is not True
                 or not str(pick.get("market_source") or "").startswith(("https://", "http://"))
                 or not pick.get("market_line")
-                or not pick.get("market_retrieved_at")
-                or " — " not in str(pick.get("market_line") or "")
                 or "NOT VERIFIED" in str(pick.get("market_line") or "")
             ):
                 continue
