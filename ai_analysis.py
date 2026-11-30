@@ -955,10 +955,14 @@ def _validate_analysis(
                 continue
             valid_injury_response = True
             break
-    if not any((picks, scorers, valid_injury_response, underdog_response)):
+    has_substantive_summary = bool(
+        str(data.get("summary") or "").strip()
+        or str(data.get("game_script") or "").strip()
+    )
+    if not any((picks, scorers, valid_injury_response, underdog_response, has_substantive_summary)):
         raise RuntimeError(
-            "AI response contains no usable matchup analysis: all picks, touchdown candidates, "
-            "injury impacts, sneaky props, and underdog assessment are empty."
+            "AI response contains no usable matchup analysis: recommendations, impacts, "
+            "underdog assessment, summary, and game script are all empty."
         )
     for item in picks:
         probability = float(item.get("estimated_hit_probability", -1))
@@ -1093,7 +1097,17 @@ def _is_material_offensive_absence(player_name: str, player_usage: dict[str, dic
     usage = player_usage.get(_normalize_name(player_name), {})
     position = str(usage.get("position") or "").upper()
     season = usage.get("season") if isinstance(usage.get("season"), dict) else {}
-    games = max(1, int(_stat_number(season, "gamesPlayed") or usage.get("games_played") or 1))
+    games_value = (
+        _stat_number(season, "gamesPlayed")
+        or usage.get("games_available")
+        or usage.get("games_played")
+    )
+    try:
+        games = int(games_value or 0)
+    except (TypeError, ValueError):
+        games = 0
+    if games <= 0:
+        return False
     pass_attempts = _stat_number(season, "passingAttempts") / games
     carries = _stat_number(season, "rushingAttempts") / games
     targets = _stat_number(season, "receivingTargets") / games
@@ -1283,6 +1297,14 @@ def _quote_matches_pick(pick: dict[str, Any], quote: dict[str, Any]) -> bool:
     if expected_key in {"player_anytime_td", "player_1st_td"}:
         return quote_side in {"yes", "over"} or str(quote.get("line") or "").strip().casefold() == "yes"
 
+    explicit_sides = {
+        match.group(1).casefold()
+        for match in re.finditer(r"\b(over|under)\b", description, re.I)
+    }
+    # The model threshold may use a different point as a projection target,
+    # but it must never reverse the side of the actual sportsbook bet.
+    if len(explicit_sides) > 1:
+        return False
     pick_match = re.search(r"\b(over|under)\s*(-?\d+(?:\.\d+)?)", description, re.I)
     quote_point = quote.get("point")
     if quote_point in (None, ""):
@@ -2217,8 +2239,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         and quote.get("sportsbook") and quote.get("source_url")
         and quote.get("retrieved_at")
     }
-    require_verified_prop_quotes = len(available_prop_keys) >= 5
-    require_verified_td_quotes = len(available_td_names) >= 3
+    require_verified_prop_quotes = bool(available_prop_keys)
+    require_verified_td_quotes = bool(available_td_names)
 
     def validator(result: dict[str, Any]) -> None:
         _validate_analysis(
@@ -2229,7 +2251,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             matched_keys = []
             for pick in result.get("picks", []):
                 if not isinstance(pick, dict) or pick.get("market_type") != "Player Prop":
-                    raise RuntimeError("All five recommendations must be player props, not game-level bets.")
+                    raise RuntimeError("The player-prop section may contain only player props.")
                 if _has_partial_period_qualifier(pick):
                     raise RuntimeError("Period-specific player props are unsupported; use full-game markets only.")
                 quote = _best_matching_quote(pick, verified_quotes)
@@ -2239,49 +2261,20 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
                         "does not match an exact supplied sportsbook quote."
                     )
                 matched_keys.append(prop_quote_key(quote))
-            if len(set(matched_keys)) != 5:
-                raise RuntimeError("The five player props must be five distinct verified market selections.")
-            if len(player_usage) >= 5:
-                usage_check = {
-                    "picks": [dict(pick) for pick in result.get("picks", [])],
-                    "touchdown_scorers": [],
-                }
-                _apply_independent_injury_statuses(
-                    usage_check, research.get("injury_statuses", [])
-                )
-                _filter_player_props_by_usage(usage_check, player_usage)
-                if len(usage_check["picks"]) < 5:
-                    raise RuntimeError(
-                        "Fewer than five selected props survive independent ESPN usage and injury checks."
-                    )
+            if len(set(matched_keys)) != len(matched_keys):
+                raise RuntimeError("Player props must be distinct verified market selections.")
         if require_verified_td_quotes:
             scorer_names = [
                 _normalize_name(str(scorer.get("player") or ""))
                 for scorer in result.get("touchdown_scorers", [])
             ]
-            if len(set(scorer_names)) != 3 or any(
+            if len(set(scorer_names)) != len(scorer_names) or any(
                 name not in available_td_names for name in scorer_names
             ):
                 raise RuntimeError(
-                    "All three touchdown recommendations must be distinct players with supplied "
-                    "verified anytime-TD YES quotes."
+                    "Every returned touchdown candidate must be distinct and have a supplied "
+                    "verified anytime-TD YES quote."
                 )
-            if len(player_usage) >= 3:
-                td_check = {
-                    "picks": [],
-                    "touchdown_scorers": [
-                        dict(scorer) for scorer in result.get("touchdown_scorers", [])
-                    ],
-                }
-                _apply_independent_injury_statuses(
-                    td_check, research.get("injury_statuses", [])
-                )
-                _verify_touchdown_scorers(td_check, research)
-                _filter_td_scorers_by_usage(td_check, player_usage)
-                if len(td_check["touchdown_scorers"]) < 3:
-                    raise RuntimeError(
-                        "Fewer than three touchdown candidates survive independent ESPN usage and injury checks."
-                    )
     provider_results, provider_failures, configured_provider_names = generate_json_ensemble(
         instructions,
         user_prefix,
@@ -2310,10 +2303,10 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     prop_gaps = _filter_player_props_by_usage(data, player_usage)
     td_market_gaps = _verify_touchdown_scorers(data, research)
     td_gaps = _filter_td_scorers_by_usage(data, player_usage)
-    news_evidence_text = "\n".join(
-        line for line in str(research.get("research_text", "")).splitlines()
-        if "ESPN RECENT TEAM NEWS" in line or "ADAM SCHEFTER PRIORITY NEWS" in line
-    )
+    # Include independent RSS items as well as ESPN/Schefter headlines when
+    # verifying a news-driven role change; the impact still must name a player
+    # present in the supplied evidence and on the current roster.
+    news_evidence_text = str(research.get("research_text", ""))
     impact_gaps = _filter_injury_impacts(
         data, research.get("injury_statuses", []), research.get("rosters"),
         team_names, player_usage=player_usage, news_evidence_text=news_evidence_text
