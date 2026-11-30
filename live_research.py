@@ -1622,7 +1622,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         injury_subjects = []
                         for report in team_injuries:
                             status = str(report.get("status") or "").casefold()
-                            if not re.search(r"\\b(?:out|injured reserve|reserve/injured|ir)\\b", status):
+                            if not re.search(r"\b(?:out|injured reserve|reserve/injured|ir)\b", status):
                                 continue
                             report_name = re.sub(
                                 r"[^a-z0-9]", "", str(report.get("player") or "").casefold()
