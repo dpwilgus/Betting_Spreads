@@ -1612,6 +1612,60 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                     "research_reason": player.get("research_reason", ""),
                                     "game_log_unavailable": type(exc).__name__,
                                 })
+                        # Out/IR starters are not prop candidates, but their workload
+                        # is essential to validate the size of an injury and its likely
+                        # beneficiaries. Fetch a small, separate evidence-only set.
+                        recorded_names = {
+                            re.sub(r"[^a-z0-9]", "", str(record.get("player") or "").casefold())
+                            for record in player_records
+                        }
+                        injury_subjects = []
+                        for report in team_injuries:
+                            status = str(report.get("status") or "").casefold()
+                            if not re.search(r"\\b(?:out|injured reserve|reserve/injured|ir)\\b", status):
+                                continue
+                            report_name = re.sub(
+                                r"[^a-z0-9]", "", str(report.get("player") or "").casefold()
+                            )
+                            if not report_name or report_name in recorded_names:
+                                continue
+                            roster_match = next((
+                                item for item in roster_players
+                                if re.sub(r"[^a-z0-9]", "", str(item.get("name") or "").casefold())
+                                == report_name
+                            ), None)
+                            if not roster_match or not roster_match.get("id"):
+                                continue
+                            injury_subjects.append(roster_match)
+                            recorded_names.add(report_name)
+                            if len(injury_subjects) >= 3:
+                                break
+                        for player in injury_subjects:
+                            gamelog_url = (
+                                "https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/"
+                                f"athletes/{player['id']}/gamelog?season={season_year}&seasontype=2"
+                            )
+                            try:
+                                gamelog = _fetch_player_gamelog(player["id"], season_year)
+                                player_records.append({
+                                    "player": player["name"],
+                                    "position": player.get("position", ""),
+                                    "research_reason": "injury-subject workload evidence only; not a prop candidate",
+                                    "usage_and_recent_stats": _compact_player_gamelog(
+                                        gamelog, player.get("position", "")
+                                    ),
+                                })
+                                sources.append({
+                                    "title": f"ESPN injury-subject game log — {player['name']}",
+                                    "url": gamelog_url,
+                                })
+                            except Exception as exc:
+                                player_records.append({
+                                    "player": player["name"],
+                                    "position": player.get("position", ""),
+                                    "research_reason": "injury-subject workload evidence only; not a prop candidate",
+                                    "game_log_unavailable": type(exc).__name__,
+                                })
                         if player_records:
                             # Keep each player's evidence as its own prompt section.
                             # This prevents one oversized team block from causing all
