@@ -955,9 +955,19 @@ def _validate_analysis(
                 continue
             valid_injury_response = True
             break
-    has_substantive_summary = bool(
-        str(data.get("summary") or "").strip()
-        or str(data.get("game_script") or "").strip()
+    summary_text = " ".join((
+        str(data.get("summary") or "").strip(),
+        str(data.get("game_script") or "").strip(),
+    ))
+    summary_words = re.findall(r"\\b[\\w'-]+\\b", summary_text)
+    has_substantive_summary = (
+        len(summary_words) >= 20
+        and not re.search(
+            r"\\b(?:no supported opportunities|insufficient evidence|no data available|"
+            r"unable to assess|analysis unavailable)\\b",
+            summary_text,
+            re.IGNORECASE,
+        )
     )
     if not any((picks, scorers, valid_injury_response, underdog_response, has_substantive_summary)):
         raise RuntimeError(
@@ -1413,6 +1423,9 @@ def _separate_unverified_player_props(
         if not isinstance(pick, dict) or pick.get("market_type") != "Player Prop":
             gaps.append("Removed a non-player recommendation: this section accepts verified player props only.")
             continue
+        # Never trust a model-supplied verification flag; set it only after
+        # matching the recommendation to a structured, timestamped quote.
+        pick.pop("market_quote_verified", None)
         matched = _best_matching_quote(pick, verified_quotes)
         if not matched:
             mismatched = mismatched_line_quote(pick)
@@ -1440,6 +1453,7 @@ def _separate_unverified_player_props(
         )
         pick["market_source"] = matched["source_url"]
         pick["market_retrieved_at"] = matched["retrieved_at"]
+        pick["market_quote_verified"] = True
         actionable.append(pick)
 
     for pick in data.get("sneaky_props", []):
@@ -2329,6 +2343,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         and pick.get("market_type") == "Player Prop"
         and bool(pick.get("market_source"))
         and bool(pick.get("market_line"))
+        and pick.get("market_quote_verified") is True
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ]
     data["picks"] = picks
@@ -2349,7 +2364,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 19
+    data["analysis_version"] = 20
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
