@@ -2060,7 +2060,10 @@ def _merge_provider_analyses(
 
     data = dict(primary_result)
     # Preserve the gold-standard five-pick slate, with exact verified player props ranked first.
-    data["picks"] = merge_recommendations("picks", 5, prefer_verified=True)
+    # Keep alternatives from every provider until the independent injury and
+    # usage filters have run. Capping here can strand the final list at four
+    # when a top-ranked candidate is later ruled unavailable.
+    data["picks"] = merge_recommendations("picks", 15, prefer_verified=True)
     data["sneaky_props"] = merge_recommendations("sneaky_props", 8, prefer_verified=True)
 
     scorer_groups: dict[tuple[str, str], list[tuple[dict[str, Any], str]]] = {}
@@ -2345,7 +2348,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         and bool(pick.get("market_line"))
         and pick.get("market_quote_verified") is True
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
-    ]
+    ][:5]
     data["picks"] = picks
     verified_td_count = len(data.get("touchdown_scorers", []))
     if len(picks) < 5 or verified_td_count < 3:
@@ -2364,7 +2367,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 20
+    data["analysis_version"] = 21
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
