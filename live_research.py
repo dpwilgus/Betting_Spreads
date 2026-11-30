@@ -1526,6 +1526,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                 "and defensive starters at high-impact positions"
                             )
                         except Exception as exc:
+                            # The same malformed depth-chart payload must not be parsed
+                            # again below when building QB labels or game-log candidates.
+                            depth_chart = None
                             selected_players = _select_research_players(
                                 roster_players, injury_reports=team_injuries, team_name=team_name
                             )
