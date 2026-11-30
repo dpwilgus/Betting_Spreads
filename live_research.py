@@ -1395,6 +1395,18 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     team_recent_results: dict[str, list[dict[str, Any]]] = {}
     team_ats_records: dict[str, list[dict[str, str]]] = {}
 
+    # Team identifiers and season are available from the scoreboard even if
+    # the richer event-summary endpoint times out or returns malformed data.
+    teams = {
+        str(game.get("away_team_id", "")): game.get("Away Team", "Away team"),
+        str(game.get("home_team_id", "")): game.get("Home Team", "Home team"),
+    }
+    teams.pop("", None)
+    try:
+        season_year = int(game.get("Season") or game.get("season") or datetime.now(timezone.utc).year)
+    except (TypeError, ValueError):
+        season_year = datetime.now(timezone.utc).year
+
     if not event_id:
         sections.append("No ESPN event ID was supplied; only scoreboard context is available.")
     else:
@@ -1999,6 +2011,65 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
 
         except Exception as exc:
             sections.append(f"ESPN game-summary request failed: {exc}")
+            # Team statistics, recent results and ATS records are separate ESPN
+            # feeds. Salvage them from scoreboard team IDs when the event
+            # summary itself is unavailable.
+            for team_id, team_name in teams.items():
+                if team_name not in team_statistics:
+                    try:
+                        compact_team_data = _team_statistics(team_id)
+                        team_statistics[team_name] = compact_team_data
+                        team_stat_sections.append(
+                            f"ESPN CURRENT-SEASON TEAM STATISTICS — {team_name}: "
+                            + json.dumps(compact_team_data, ensure_ascii=False, separators=(",", ":"))
+                        )
+                        sources.append({
+                            "title": f"ESPN statistics — {team_name}",
+                            "url": (
+                                "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                                f"teams/{team_id}/statistics"
+                            ),
+                        })
+                    except Exception as stats_exc:
+                        sections.append(
+                            f"ESPN statistics unavailable for {team_name}: {type(stats_exc).__name__}"
+                        )
+                if team_name not in team_recent_results:
+                    try:
+                        schedule = _team_schedule(team_id, season_year)
+                        team_recent_results[team_name] = _extract_recent_team_results(
+                            schedule, team_id, limit=5
+                        )
+                        sources.append({
+                            "title": f"ESPN recent game results — {team_name}",
+                            "url": (
+                                "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                                f"teams/{team_id}/schedule?season={season_year}&seasontype=2"
+                            ),
+                        })
+                    except Exception as schedule_exc:
+                        team_recent_results[team_name] = []
+                        sections.append(
+                            f"ESPN recent schedule data unavailable for {team_name}: "
+                            f"{type(schedule_exc).__name__}"
+                        )
+                if team_name not in team_ats_records:
+                    try:
+                        ats_payload = _team_ats_record(team_id, season_year)
+                        team_ats_records[team_name] = _extract_ats_summaries(ats_payload)
+                        sources.append({
+                            "title": f"ESPN season ATS records — {team_name}",
+                            "url": (
+                                "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+                                f"seasons/{season_year}/types/2/teams/{team_id}/ats?limit=100"
+                            ),
+                        })
+                    except Exception as ats_exc:
+                        team_ats_records[team_name] = []
+                        sections.append(
+                            f"ESPN season ATS data unavailable for {team_name}: "
+                            f"{type(ats_exc).__name__}"
+                        )
 
     # Independent reporting supplements structured ESPN data. Keep articles tied
     # to the two teams and recent news; never use generic player/roster lists.
