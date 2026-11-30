@@ -959,12 +959,12 @@ def _validate_analysis(
         str(data.get("summary") or "").strip(),
         str(data.get("game_script") or "").strip(),
     ))
-    summary_words = re.findall(r"\\b[\\w'-]+\\b", summary_text)
+    summary_words = re.findall(r"\b[\w'-]+\b", summary_text)
     has_substantive_summary = (
         len(summary_words) >= 20
         and not re.search(
-            r"\\b(?:no supported opportunities|insufficient evidence|no data available|"
-            r"unable to assess|analysis unavailable)\\b",
+            r"\b(?:no supported opportunities|insufficient evidence|no data available|"
+            r"unable to assess|analysis unavailable)\b",
             summary_text,
             re.IGNORECASE,
         )
