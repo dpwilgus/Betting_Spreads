@@ -30,23 +30,37 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 19,
+            "analysis_version": 21,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_with_exact_free_tier_counts_is_complete(self):
         cached = {
-            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
+            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(5)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 19,
+            "analysis_version": 21,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",
         }
         self.assertTrue(_cached_analysis_is_complete(cached))
+
+    def test_cache_rejects_player_prop_without_exact_quote_verification_flag(self):
+        cached = {
+            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5",
+                       "market_source": "https://the-odds-api.com/"} for _ in range(5)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)",
+                                   "market_source": "https://the-odds-api.com/"} for _ in range(3)],
+            "analysis_version": 21,
+            "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
+            "player_research_summary": [],
+            "ai_provider": "gemini",
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_rejects_pick_without_player_prop_market_type(self):
         cached = {
@@ -54,7 +68,7 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 19,
+            "analysis_version": 21,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",
@@ -65,7 +79,7 @@ class MatchupFilterTests(unittest.TestCase):
         cached = {
             "picks": [None] * 5,
             "touchdown_scorers": [None] * 3,
-            "analysis_version": 19,
+            "analysis_version": 21,
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
@@ -107,7 +121,7 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 19,
+            "analysis_version": 21,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",
