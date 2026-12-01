@@ -1040,7 +1040,7 @@ def _confirmed_starting_qb_news(
         # Only promote a news-reported starter when the report explicitly names
         # this matchup's opponent. Generic "will start" headlines may describe
         # a previous game and must not override the current depth chart.
-        normalized_text = re.sub(r"\\b(vs|versus)\\.", r"\\1", text, flags=re.I)
+        normalized_text = re.sub(r"\b(vs|versus)\\.", r"\1", text, flags=re.I)
         player_clauses = [
             clause for clause in re.split(r"[.;!?]", normalized_text)
             if any(alias and re.search(re.escape(alias), clause, flags=re.I) for alias in player_aliases)
@@ -1055,21 +1055,21 @@ def _confirmed_starting_qb_news(
         for player_clause in player_clauses:
             opponent_mentioned = any(
                 token and re.search(
-                    r"\\b(?:against|vs\\.?|versus|at)\\s+(?:the\\s+)?"
-                    + re.escape(token) + r"\\b",
+                    r"\b(?:against|vs\\.?|versus|at)\s+(?:the\s+)?"
+                    + re.escape(token) + r"\b",
                     player_clause,
                     flags=re.I,
                 )
                 for token in opponent_tokens
             )
             positive_start = re.search(
-                r"\\b(?:will start|to start|set to start|expected to start|will be starting|"
+                r"\b(?:will start|to start|set to start|expected to start|will be starting|"
                 r"named (?:the )?starter|named .*starting quarterback|starting quarterback|"
-                r"starting QB|start Sunday|start this week)\\b",
+                r"starting QB|start Sunday|start this week)\b",
                 player_clause, flags=re.I,
             )
             negative_start = re.search(
-                r"\\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\\b.{0,35}\\bstart(?:ing)?\\b",
+                r"\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\b.{0,35}\bstart(?:ing)?\b",
                 player_clause, flags=re.I,
             )
             if opponent_mentioned and positive_start and not negative_start:
