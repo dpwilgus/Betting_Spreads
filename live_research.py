@@ -1040,7 +1040,7 @@ def _confirmed_starting_qb_news(
         # Only promote a news-reported starter when the report explicitly names
         # this matchup's opponent. Generic "will start" headlines may describe
         # a previous game and must not override the current depth chart.
-        normalized_text = re.sub(r"\b(vs|versus)\\.", r"\1", text, flags=re.I)
+        normalized_text = re.sub(r"\b(vs|versus)\.", r"\1", text, flags=re.I)
         player_clauses = [
             clause for clause in re.split(r"[.;!?]", normalized_text)
             if any(alias and re.search(re.escape(alias), clause, flags=re.I) for alias in player_aliases)
@@ -1055,7 +1055,7 @@ def _confirmed_starting_qb_news(
         for player_clause in player_clauses:
             opponent_mentioned = any(
                 token and re.search(
-                    r"\b(?:against|vs\\.?|versus|at)\s+(?:the\s+)?"
+                    r"\b(?:against|vs\.?|versus|at)\s+(?:the\s+)?"
                     + re.escape(token) + r"\b",
                     player_clause,
                     flags=re.I,
