@@ -1040,36 +1040,42 @@ def _confirmed_starting_qb_news(
         # Only promote a news-reported starter when the report explicitly names
         # this matchup's opponent. Generic "will start" headlines may describe
         # a previous game and must not override the current depth chart.
-        player_clause = next((
-            clause for clause in re.split(r"[.;!?]", text)
+        normalized_text = re.sub(r"\\b(vs|versus)\\.", r"\\1", text, flags=re.I)
+        player_clauses = [
+            clause for clause in re.split(r"[.;!?]", normalized_text)
             if any(alias and re.search(re.escape(alias), clause, flags=re.I) for alias in player_aliases)
-        ), "")
+        ]
         opponent_tokens = [str(opponent_name or "").strip()]
         if opponent_tokens[0]:
             opponent_parts = opponent_tokens[0].split()
             opponent_tokens.append(opponent_parts[-1])
             if len(opponent_parts) > 1:
                 opponent_tokens.append(" ".join(opponent_parts[:-1]))
-        opponent_mentioned = any(
-            token and re.search(
-                r"\b(?:against|vs\.?|versus|at)\s+(?:the\s+)?"
-                + re.escape(token) + r"\b",
-                player_clause,
-                flags=re.I,
+        confirmed_clause = False
+        for player_clause in player_clauses:
+            opponent_mentioned = any(
+                token and re.search(
+                    r"\\b(?:against|vs\\.?|versus|at)\\s+(?:the\\s+)?"
+                    + re.escape(token) + r"\\b",
+                    player_clause,
+                    flags=re.I,
+                )
+                for token in opponent_tokens
             )
-            for token in opponent_tokens
-        )
-        positive_start = re.search(
-            r"\b(?:will start|to start|set to start|expected to start|will be starting|"
-            r"named (?:the )?starter|named .*starting quarterback|starting quarterback|"
-            r"starting QB|start Sunday|start this week)\b",
-            player_clause, flags=re.I,
-        )
-        negative_start = re.search(
-            r"\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\b.{0,35}\bstart(?:ing)?\b",
-            player_clause, flags=re.I,
-        )
-        if opponent_mentioned and positive_start and not negative_start:
+            positive_start = re.search(
+                r"\\b(?:will start|to start|set to start|expected to start|will be starting|"
+                r"named (?:the )?starter|named .*starting quarterback|starting quarterback|"
+                r"starting QB|start Sunday|start this week)\\b",
+                player_clause, flags=re.I,
+            )
+            negative_start = re.search(
+                r"\\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\\b.{0,35}\\bstart(?:ing)?\\b",
+                player_clause, flags=re.I,
+            )
+            if opponent_mentioned and positive_start and not negative_start:
+                confirmed_clause = True
+                break
+        if confirmed_clause:
             published = str(article.get("published") or article.get("lastModified") or "")
             if published:
                 return {
@@ -1813,12 +1819,28 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             f"{confirmation['headline']}."
                         )
                         continue
-                    news_date = confirmation["published"][:10]
-                    superseded_reports = [
-                        item for item in matching_reports
-                        if str(item.get("report_date") or "")[:10]
-                        and news_date >= str(item.get("report_date") or "")[:10]
-                    ]
+                    try:
+                        news_timestamp = datetime.fromisoformat(
+                            confirmation["published"].replace("Z", "+00:00")
+                        )
+                    except (TypeError, ValueError):
+                        news_timestamp = None
+                    superseded_reports = []
+                    if news_timestamp is not None:
+                        if news_timestamp.tzinfo is None:
+                            news_timestamp = news_timestamp.replace(tzinfo=timezone.utc)
+                        for item in matching_reports:
+                            report_value = str(item.get("report_date") or "")
+                            try:
+                                report_timestamp = datetime.fromisoformat(
+                                    report_value.replace("Z", "+00:00")
+                                )
+                            except (TypeError, ValueError):
+                                continue
+                            if report_timestamp.tzinfo is None:
+                                report_timestamp = report_timestamp.replace(tzinfo=timezone.utc)
+                            if news_timestamp >= report_timestamp:
+                                superseded_reports.append(item)
                     if not superseded_reports:
                         continue
                     # A feed can contain duplicate entries for the same player.
@@ -2114,6 +2136,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "research_text": "\n\n".join(sections),
+        "news_evidence_text": "\n\n".join(news_sections),
         "sources": unique,
         "rosters": rosters,
         "injury_statuses": injury_statuses,
