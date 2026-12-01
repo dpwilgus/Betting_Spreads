@@ -1,4 +1,5 @@
 import unittest
+import json
 
 from prop_averages import attach_per_game_averages
 
@@ -28,6 +29,45 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertIn("ODDS QUOTES RETRIEVED", bounded)
         self.assertIn("DraftKings", bounded)
         self.assertFalse(truncated)
+
+    def test_truncated_prompt_retains_injury_subject_game_log_with_matching_source(self):
+        research = (
+            "RESEARCH SOURCE INDEX (use only these supplied URLs):\\n"
+            "- ESPN injury-subject game log — Injured Starter: https://example.com/log\\n\\n"
+            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Team A (injury subjects): "
+            + json.dumps([{"player": "Injured Starter", "position": "TE",
+                           "usage_and_recent_stats": {"games_available": 8}}])
+        )
+        bounded, truncated = _bounded_research_text(research, max_chars=1200)
+        self.assertIn("Injured Starter", bounded)
+        self.assertIn("games_available", bounded)
+        self.assertFalse(truncated)
+
+    def test_news_impact_requires_name_in_news_only_evidence(self):
+        from ai_analysis import _filter_injury_impacts
+
+        data = {"injury_impact": [{
+            "impact_type": "Role Change",
+            "injured_player": "Quarterback One",
+            "team": "Team A",
+            "availability": "Starter change",
+            "affected_player": "Receiver One",
+            "affected_team": "Team A",
+            "impact_direction": "Positive",
+            "statistical_effect": "More targets",
+            "prop_market": "Receiving yards",
+            "evidence": "A role change was reported",
+            "confidence": 7,
+            "conditions": "If confirmed",
+        }]}
+        gaps = _filter_injury_impacts(
+            data, [], {"Team A": ["Quarterback One", "Receiver One"]},
+            ("Team A", "Team B"),
+            player_usage={"receiverone": {"player": "Receiver One", "position": "WR"}},
+            news_evidence_text="ESPN recent team news: another player will start this week.",
+        )
+        self.assertEqual(data["injury_impact"], [])
+        self.assertTrue(any("no matching ESPN team-news evidence" in gap for gap in gaps))
 
     def test_prop_average_is_stat_specific_and_td_average_is_offensive_tds(self):
         usage = {
