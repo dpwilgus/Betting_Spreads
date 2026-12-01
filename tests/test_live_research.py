@@ -51,6 +51,17 @@ class LiveResearchTests(unittest.TestCase):
             "Tyler Shough", [prior_matchup], opponent_name="Cincinnati Bengals"
         ))
 
+    def test_starter_news_normalizes_vs_period_and_checks_later_player_clause(self):
+        article = {
+            "headline": "C.J. Stroud will start. Stroud will start vs. Cowboys",
+            "description": "Houston expects him to lead the offense.",
+            "published": "2026-11-30T18:00:00Z",
+        }
+        result = _confirmed_starting_qb_news(
+            "C.J. Stroud", [article], opponent_name="Dallas Cowboys"
+        )
+        self.assertIsNotNone(result)
+
     def test_recent_team_results_accept_object_shaped_espn_scores(self):
         payload = {"events": [{
             "date": "2026-11-22T18:00Z",
