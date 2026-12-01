@@ -678,7 +678,7 @@ class LiveResearchTests(unittest.TestCase):
             "live_research._core_team_injuries",
             side_effect=[
                 [{"player": "Veteran QB", "position": "QB", "status": "Out",
-                  "report_date": "2026-11-12", "comment": "Older status"}],
+                  "report_date": "2026-11-12T16:00:00Z", "comment": "Older status"}],
                 [],
             ],
         ), patch(
