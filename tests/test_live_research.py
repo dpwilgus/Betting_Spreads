@@ -86,6 +86,8 @@ class LiveResearchTests(unittest.TestCase):
         self.assertIn("roster_quarterbacks_by_team", result)
         self.assertIn("confirmed_starting_qbs", result)
         self.assertIn("RESEARCH SOURCE INDEX", result["research_text"])
+        self.assertIn("news_evidence_text", result)
+        self.assertNotIn("ESPN CURRENT-SEASON PLAYER GAME LOGS", result["news_evidence_text"])
         self.assertTrue(any(source["url"].endswith("/scoreboard") for source in result["sources"]))
 
     def test_recent_team_results_extract_completed_scores_only(self):
