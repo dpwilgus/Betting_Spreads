@@ -173,7 +173,11 @@ def _bounded_research_text(
                 except (TypeError, ValueError, IndexError, AttributeError):
                     player_name = ""
                 if not player_name or not any(
-                    "ESPN player game log" in line and player_name.casefold() in line.casefold()
+                    (
+                        "espn player game log" in line.casefold()
+                        or "espn injury-subject game log" in line.casefold()
+                    )
+                    and player_name.casefold() in line.casefold()
                     for line in retained_index.splitlines()
                 ):
                     essential_omitted = True
@@ -2323,7 +2327,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     # Include independent RSS items as well as ESPN/Schefter headlines when
     # verifying a news-driven role change; the impact still must name a player
     # present in the supplied evidence and on the current roster.
-    news_evidence_text = str(research.get("research_text", ""))
+    news_evidence_text = str(
+        research.get("news_evidence_text") or research.get("research_text", "")
+    )
     impact_gaps = _filter_injury_impacts(
         data, research.get("injury_statuses", []), research.get("rosters"),
         team_names, player_usage=player_usage, news_evidence_text=news_evidence_text
@@ -2349,6 +2355,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         and pick.get("market_quote_verified") is True
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ][:5]
+    for rank, pick in enumerate(picks, 1):
+        pick["rank"] = rank
     data["picks"] = picks
     verified_td_count = len(data.get("touchdown_scorers", []))
     if len(picks) < 5 or verified_td_count < 3:
