@@ -546,7 +546,7 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
         f"player supplement: {pass2_status}; first-TD supplement: {td_status}; "
         f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
-    research["odds_api_usage"] = pass1.get("usage", {}) or pass2_usage
+    research["odds_api_usage"] = pass2_usage or pass1.get("usage", {}) or {}
 
 
 def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10) -> list[dict]:
@@ -784,7 +784,7 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 19:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 21:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
@@ -796,6 +796,7 @@ def _cached_analysis_is_complete(cached: dict | None) -> bool:
             and item.get("market_type") == "Player Prop"
             and item.get("market_source")
             and item.get("market_line")
+            and item.get("market_quote_verified") is True
             and "NOT VERIFIED" not in str(item.get("market_line") or "").upper()
             for item in picks
         )
