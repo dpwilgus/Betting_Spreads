@@ -129,6 +129,12 @@ class StatisticalGameAnalysisTests(unittest.TestCase):
         self.assertEqual(sum("model edge" in item for item in actionable), 1)
         self.assertEqual(sum("Comparison only" in item for item in actionable), 1)
 
+    def test_ats_display_distinguishes_no_games_from_pushes_only(self):
+        from game_level_stats import _ats_display
+
+        self.assertIn("no games recorded", _ats_display("0-0-0"))
+        self.assertIn("pushes only", _ats_display("0-0-2"))
+
     def test_statistical_section_is_explicitly_non_ai(self):
         result = build_statistical_game_analysis(self.game, self.research)
         self.assertIn("No AI-generated game-level analysis", result["methodology"])
