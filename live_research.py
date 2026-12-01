@@ -1019,6 +1019,22 @@ def _adam_schefter_news() -> list[dict[str, Any]]:
 
 
 
+def _is_newer_full_timestamp(candidate: str, existing: str) -> bool:
+    """Compare dated news only when both sources provide an actual timestamp."""
+    if "T" not in str(candidate or "") or "T" not in str(existing or ""):
+        return False
+    try:
+        candidate_dt = datetime.fromisoformat(str(candidate).replace("Z", "+00:00"))
+        existing_dt = datetime.fromisoformat(str(existing).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+    if candidate_dt.tzinfo is None:
+        candidate_dt = candidate_dt.replace(tzinfo=timezone.utc)
+    if existing_dt.tzinfo is None:
+        existing_dt = existing_dt.replace(tzinfo=timezone.utc)
+    return candidate_dt >= existing_dt
+
+
 def _confirmed_starting_qb_news(
     player_name: str,
     articles: list[dict[str, Any]],
@@ -1819,28 +1835,12 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             f"{confirmation['headline']}."
                         )
                         continue
-                    try:
-                        news_timestamp = datetime.fromisoformat(
-                            confirmation["published"].replace("Z", "+00:00")
+                    superseded_reports = [
+                        item for item in matching_reports
+                        if _is_newer_full_timestamp(
+                            confirmation["published"], str(item.get("report_date") or "")
                         )
-                    except (TypeError, ValueError):
-                        news_timestamp = None
-                    superseded_reports = []
-                    if news_timestamp is not None:
-                        if news_timestamp.tzinfo is None:
-                            news_timestamp = news_timestamp.replace(tzinfo=timezone.utc)
-                        for item in matching_reports:
-                            report_value = str(item.get("report_date") or "")
-                            try:
-                                report_timestamp = datetime.fromisoformat(
-                                    report_value.replace("Z", "+00:00")
-                                )
-                            except (TypeError, ValueError):
-                                continue
-                            if report_timestamp.tzinfo is None:
-                                report_timestamp = report_timestamp.replace(tzinfo=timezone.utc)
-                            if news_timestamp >= report_timestamp:
-                                superseded_reports.append(item)
+                    ]
                     if not superseded_reports:
                         continue
                     # A feed can contain duplicate entries for the same player.
