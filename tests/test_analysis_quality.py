@@ -8,6 +8,7 @@ from ai_analysis import (
     _bounded_research_text,
     _best_matching_quote,
     _filter_partial_period_player_props,
+    _filter_player_props_by_usage,
     _apply_independent_injury_statuses,
     _deduplicate_correlated_game_picks,
     _separate_unverified_player_props,
@@ -116,6 +117,25 @@ class AnalysisQualityTests(unittest.TestCase):
             "retrieved_at": "2026-11-15T12:00:00+00:00",
         }
 
+
+    def test_combined_rushing_receiving_yards_uses_both_stat_components(self):
+        data = {"picks": [{
+            "market_type": "Player Prop",
+            "player_or_team": "Player A",
+            "bet_description": "Over 89.5 rushing plus receiving yards",
+            "play_threshold": "Over 89.5",
+        }]}
+        usage = {"playera": {
+            "player": "Player A", "position": "RB", "games_available": 8,
+            "season": {"rushingYards": 560, "receivingYards": 240},
+            "recent": [
+                {"stats": {"rushingYards": 70, "receivingYards": 30}}
+                for _ in range(3)
+            ],
+        }}
+        gaps = _filter_player_props_by_usage(data, usage)
+        self.assertEqual(len(data["picks"]), 1)
+        self.assertEqual(gaps, [])
 
     def test_period_specific_player_prop_cannot_match_full_game_quote(self):
         pick = {
