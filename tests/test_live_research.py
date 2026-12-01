@@ -51,6 +51,19 @@ class LiveResearchTests(unittest.TestCase):
             "Tyler Shough", [prior_matchup], opponent_name="Cincinnati Bengals"
         ))
 
+    def test_injury_supersession_requires_newer_full_timestamps(self):
+        from live_research import _is_newer_full_timestamp
+
+        self.assertTrue(_is_newer_full_timestamp(
+            "2026-11-30T18:00:00Z", "2026-11-30T10:00:00Z"
+        ))
+        self.assertFalse(_is_newer_full_timestamp(
+            "2026-11-30T10:00:00Z", "2026-11-30T18:00:00Z"
+        ))
+        self.assertFalse(_is_newer_full_timestamp(
+            "2026-11-30T18:00:00Z", "2026-11-30"
+        ))
+
     def test_starter_news_normalizes_vs_period_and_checks_later_player_clause(self):
         article = {
             "headline": "C.J. Stroud will start. Stroud will start vs. Cowboys",
