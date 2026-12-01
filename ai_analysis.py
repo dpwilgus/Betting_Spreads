@@ -541,6 +541,7 @@ def _filter_player_props_by_usage(
     """Reject player props that materially contradict independent season/recent production."""
     stat_patterns = (
         (r"passing yards?", "passingYards"),
+        (r"rushing plus receiving yards?|rushing and receiving yards?", "combinedRushReceivingYards"),
         (r"rushing yards?", "rushingYards"),
         (r"receiving yards?", "receivingYards"),
         (r"receptions?", "receptions"),
@@ -619,17 +620,33 @@ def _filter_player_props_by_usage(
         threshold = float(threshold_match.group(1))
         games = int(usage.get("games_available") or 0)
         season = usage.get("season") if isinstance(usage.get("season"), dict) else {}
-        if games <= 0 or stat_key not in season:
-            gaps.append(f"Removed {player} player prop: ESPN did not provide the required season statistic.")
-            continue
-        season_average = _stat_number(season, stat_key) / games
-        recent = usage.get("recent") if isinstance(usage.get("recent"), list) else []
-        recent_values = [
-            _stat_number(game.get("stats", {}), stat_key)
-            for game in recent[:5]
-            if isinstance(game, dict) and isinstance(game.get("stats"), dict)
-            and stat_key in game["stats"]
-        ]
+        if stat_key == "combinedRushReceivingYards":
+            component_keys = ("rushingYards", "receivingYards")
+            if games <= 0 or not all(key in season for key in component_keys):
+                gaps.append(f"Removed {player} combined rushing/receiving yards prop: ESPN did not provide both season statistics.")
+                continue
+            season_average = sum(_stat_number(season, key) for key in component_keys) / games
+            recent = usage.get("recent") if isinstance(usage.get("recent"), list) else []
+            recent_values = [
+                sum(_stat_number(game.get("stats", {}), key) for key in component_keys)
+                for game in recent[:5]
+                if isinstance(game, dict) and isinstance(game.get("stats"), dict)
+                and all(key in game["stats"] for key in component_keys)
+            ]
+            display_stat_key = "combined rushing/receiving yards"
+        else:
+            if games <= 0 or stat_key not in season:
+                gaps.append(f"Removed {player} player prop: ESPN did not provide the required season statistic.")
+                continue
+            season_average = _stat_number(season, stat_key) / games
+            recent = usage.get("recent") if isinstance(usage.get("recent"), list) else []
+            recent_values = [
+                _stat_number(game.get("stats", {}), stat_key)
+                for game in recent[:5]
+                if isinstance(game, dict) and isinstance(game.get("stats"), dict)
+                and stat_key in game["stats"]
+            ]
+            display_stat_key = stat_key
         recent_average = (
             sum(recent_values) / len(recent_values) if recent_values else season_average
         )
@@ -658,7 +675,7 @@ def _filter_player_props_by_usage(
         )
         if unsupported:
             gaps.append(
-                f"Removed {player} {stat_key} prop: {threshold:g} threshold materially conflicts "
+                f"Removed {player} {display_stat_key} prop: {threshold:g} threshold materially conflicts "
                 f"with ESPN season average {season_average:.1f} and recent average {recent_average:.1f}."
             )
             continue
