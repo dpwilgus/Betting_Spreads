@@ -12,6 +12,7 @@ from ai_analysis import (
     _apply_independent_injury_statuses,
     _deduplicate_correlated_game_picks,
     _separate_unverified_player_props,
+    _remove_unsupported_league_rank_claims,
     _underdog_format_instruction,
     _merge_provider_analyses,
     _validate_analysis,
@@ -232,6 +233,39 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertEqual(merged["picks"][0]["estimated_hit_probability"], 61.0)
         self.assertIn("FanDuel", merged["picks"][0]["market_line"])
         self.assertIn("-105", merged["picks"][0]["market_line"])
+
+    def test_anytime_touchdown_pick_is_not_duplicated_in_verified_player_props(self):
+        anytime = {
+            "market_type": "Player Prop", "player_or_team": "Jahmyr Gibbs",
+            "bet_description": "Anytime Touchdown", "market_line": "Anytime TD Yes (+250)",
+        }
+        regular = self._prop_pick("89.5")
+        data = {"picks": [anytime, regular], "sneaky_props": []}
+        research = {"verified_player_prop_markets": [self._gibbs_quote("89.5")]}
+        _separate_unverified_player_props(data, research)
+        self.assertEqual(len(data["picks"]), 1)
+        self.assertEqual(data["picks"][0]["bet_description"], "Over 89.5 rushing yards")
+
+    def test_unsupported_league_rank_claim_is_removed_but_supported_analysis_remains(self):
+        data = {
+            "summary": "The Buffalo Bills have the No. 1 pass defense. Their recent stretch has improved.",
+            "game_script": "The matchup may favor a run-heavy approach.",
+            "picks": [{"statistical_rationale": "The Bills are the number one pass defense. Recent pressure rates matter."}],
+            "touchdown_scorers": [], "injury_impact": [],
+        }
+        research = "Buffalo Bills passing yards allowed per game: 220.9."
+        gaps = _remove_unsupported_league_rank_claims(data, research)
+        self.assertNotIn("No. 1 pass defense", data["summary"])
+        self.assertIn("recent stretch has improved", data["summary"])
+        self.assertNotIn("number one pass defense", data["picks"][0]["statistical_rationale"])
+        self.assertIn("Recent pressure rates matter", data["picks"][0]["statistical_rationale"])
+        self.assertTrue(gaps)
+
+    def test_explicitly_sourced_league_rank_claim_is_retained(self):
+        sentence = "The Buffalo Bills are ranked 14th in pass defense."
+        data = {"summary": sentence, "picks": [], "touchdown_scorers": [], "injury_impact": []}
+        self.assertEqual(_remove_unsupported_league_rank_claims(data, sentence), [])
+        self.assertEqual(data["summary"], sentence)
 
     def test_player_prop_quote_with_different_threshold_is_rejected_not_model_only(self):
         data = {"picks": [self._prop_pick("85.5")], "sneaky_props": []}
