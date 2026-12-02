@@ -1423,10 +1423,10 @@ def _remove_unsupported_league_rank_claims(
     from turning a recent split or a two-team comparison into a league ranking.
     """
     rank_claim = re.compile(
-        r"\b(?:number\\s+one|no\\.?\\s*1|#\\s*1|first[- ]ranked|top[- ]ranked|"
-        r"rank(?:ed)?\\s+(?:#?\\d{1,2}(?:st|nd|rd|th)?|first|number\\s+\\w+)|"
-        r"\\d{1,2}(?:st|nd|rd|th)\\s+(?:in|for)\\s+(?:the\\s+)?(?:nfl|league|"
-        r"pass(?:ing)? defense|rush defense|total defense|scoring defense))\\b",
+        r"\b(?:number\s+one|no\.?\s*1|#\s*1|first[- ]ranked|top[- ]ranked|"
+        r"rank(?:ed)?\s+(?:#?\d{1,2}(?:st|nd|rd|th)?|first|number\s+\w+)|"
+        r"\d{1,2}(?:st|nd|rd|th)\s+(?:in|for)\s+(?:the\s+)?(?:nfl|league|"
+        r"pass(?:ing)? defense|rush defense|total defense|scoring defense))\b",
         re.IGNORECASE,
     )
     evidence = re.sub(r"\s+", " ", str(research_text or "")).casefold()
