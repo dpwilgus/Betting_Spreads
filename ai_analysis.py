@@ -1424,6 +1424,9 @@ def _remove_unsupported_league_rank_claims(
     """
     rank_claim = re.compile(
         r"\b(?:number\s+one|no\.?\s*1|#\s*1|first[- ]ranked|top[- ]ranked|"
+        r"league[- ]leading|best(?:[- ]ranked)?\s+(?:pass(?:ing)?|rush|total|scoring) defense|"
+        r"top\s+(?:pass(?:ing)?|rush|total|scoring) defense|"
+        r"(?:leads?|leading)\s+(?:the\s+)?(?:nfl|league)\s+in\s+(?:pass(?:ing)?|rush|total|scoring) defense|"
         r"rank(?:ed)?\s+(?:#?\d{1,2}(?:st|nd|rd|th)?|first|number\s+\w+)|"
         r"\d{1,2}(?:st|nd|rd|th)\s+(?:in|for)\s+(?:the\s+)?(?:nfl|league|"
         r"pass(?:ing)? defense|rush defense|total defense|scoring defense))\b",
@@ -1448,7 +1451,10 @@ def _remove_unsupported_league_rank_claims(
                     )
                     continue
             retained.append(sentence)
-        return " ".join(retained).strip()
+        cleaned = " ".join(retained).strip()
+        if original and not cleaned:
+            return "The supplied matchup research does not establish a league-wide ranking."
+        return cleaned
 
     for field in ("summary", "game_script"):
         if field in data:
