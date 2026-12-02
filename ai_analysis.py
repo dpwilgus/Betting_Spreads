@@ -1413,6 +1413,59 @@ def _best_matching_quote(
     return max(matches, key=price_score)
 
 
+def _remove_unsupported_league_rank_claims(
+    data: dict[str, Any], research_text: str
+) -> list[str]:
+    """Remove league-ranking statements unless the exact claim appears in supplied research.
+
+    Matchup-level team statistics do not establish league-wide rank. Requiring
+    the claim sentence to be present in independent research prevents the model
+    from turning a recent split or a two-team comparison into a league ranking.
+    """
+    rank_claim = re.compile(
+        r"\\b(?:number\\s+one|no\\.?\\s*1|#\\s*1|first[- ]ranked|top[- ]ranked|"
+        r"rank(?:ed)?\\s+(?:#?\\d{1,2}(?:st|nd|rd|th)?|first|number\\s+\\w+)|"
+        r"\\d{1,2}(?:st|nd|rd|th)\\s+(?:in|for)\\s+(?:the\\s+)?(?:nfl|league|"
+        r"pass(?:ing)? defense|rush defense|total defense|scoring defense))\\b",
+        re.IGNORECASE,
+    )
+    evidence = re.sub(r"\\s+", " ", str(research_text or "")).casefold()
+    gaps: list[str] = []
+
+    def clean(value: Any) -> str:
+        original = str(value or "").strip()
+        if not original:
+            return original
+        sentences = re.split(r"(?<=[.!?])\\s+", original)
+        retained = []
+        for sentence in sentences:
+            if rank_claim.search(sentence):
+                normalized = re.sub(r"\\s+", " ", sentence).casefold().strip()
+                if normalized not in evidence:
+                    gaps.append(
+                        "Removed an unsupported league-ranking claim; the supplied research "
+                        "does not explicitly establish that ranking."
+                    )
+                    continue
+            retained.append(sentence)
+        return " ".join(retained).strip()
+
+    for field in ("summary", "game_script"):
+        if field in data:
+            data[field] = clean(data.get(field))
+    for collection, fields in (
+        ("picks", ("statistical_rationale", "risk_factors")),
+        ("touchdown_scorers", ("rationale", "risk_factors")),
+        ("injury_impact", ("statistical_effect", "evidence", "conditions")),
+    ):
+        for item in data.get(collection, []) or []:
+            if isinstance(item, dict):
+                for field in fields:
+                    if field in item:
+                        item[field] = clean(item.get(field))
+    return list(dict.fromkeys(gaps))
+
+
 def _separate_unverified_player_props(
     data: dict[str, Any],
     research: dict[str, Any],
@@ -1443,6 +1496,10 @@ def _separate_unverified_player_props(
     for pick in data.get("picks", []):
         if not isinstance(pick, dict) or pick.get("market_type") != "Player Prop":
             gaps.append("Removed a non-player recommendation: this section accepts verified player props only.")
+            continue
+        if _expected_market_key(str(pick.get("bet_description") or "")) == "player_anytime_td":
+            # Anytime-TD markets have their own dedicated workbook section.
+            # Do not duplicate them in the general verified player-prop list.
             continue
         # Never trust a model-supplied verification flag; set it only after
         # matching the recommendation to a structured, timestamped quote.
@@ -2177,6 +2234,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         f"ESPN line: {game.get('Betting Line', 'Unavailable')}. "
         f"Status: {game.get('Game Status', 'Not supplied')}.\n"
         "Use supplied research only; never invent stats, injuries, markets, prices, sources or dates. "
+        "Do not state NFL-wide rankings (for example No. 1 pass defense) unless the supplied "
+        "independent research explicitly contains that exact ranking; matchup team stats and recent "
+        "splits cannot establish a league-wide rank. Omit unsupported ranking claims. "
         "Return JSON only with summary, game_script, picks, touchdown_scorers, "
         "injury_impact and data_gaps. Include all schema fields. "
         f"Only these teams: {team_names[0]} and {team_names[1]}. "
@@ -2322,6 +2382,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data, primary_provider = _merge_provider_analyses(
         provider_results, research.get("verified_player_prop_markets", [])
     )
+    claim_gaps = _remove_unsupported_league_rank_claims(data, original_research)
     used_provider_names = [name for _result, name in provider_results]
     provider_name = (
         used_provider_names[0]
@@ -2357,7 +2418,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     game_market_gaps.extend(_filter_free_tier_game_picks(data))
     contradiction_gaps = _remove_contradictory_period_game_picks(data, team_names)
     quality_gaps = (
-        injury_gaps + period_prop_gaps + prop_gaps + td_gaps + td_market_gaps + impact_gaps
+        claim_gaps + injury_gaps + period_prop_gaps + prop_gaps + td_gaps + td_market_gaps + impact_gaps
         + market_gaps + game_market_gaps + contradiction_gaps
     )
     if quality_gaps:
