@@ -1423,24 +1423,24 @@ def _remove_unsupported_league_rank_claims(
     from turning a recent split or a two-team comparison into a league ranking.
     """
     rank_claim = re.compile(
-        r"\\b(?:number\\s+one|no\\.?\\s*1|#\\s*1|first[- ]ranked|top[- ]ranked|"
+        r"\b(?:number\\s+one|no\\.?\\s*1|#\\s*1|first[- ]ranked|top[- ]ranked|"
         r"rank(?:ed)?\\s+(?:#?\\d{1,2}(?:st|nd|rd|th)?|first|number\\s+\\w+)|"
         r"\\d{1,2}(?:st|nd|rd|th)\\s+(?:in|for)\\s+(?:the\\s+)?(?:nfl|league|"
         r"pass(?:ing)? defense|rush defense|total defense|scoring defense))\\b",
         re.IGNORECASE,
     )
-    evidence = re.sub(r"\\s+", " ", str(research_text or "")).casefold()
+    evidence = re.sub(r"\s+", " ", str(research_text or "")).casefold()
     gaps: list[str] = []
 
     def clean(value: Any) -> str:
         original = str(value or "").strip()
         if not original:
             return original
-        sentences = re.split(r"(?<=[.!?])\\s+", original)
+        sentences = re.split(r"(?<=[.!?])\s+", original)
         retained = []
         for sentence in sentences:
             if rank_claim.search(sentence):
-                normalized = re.sub(r"\\s+", " ", sentence).casefold().strip()
+                normalized = re.sub(r"\s+", " ", sentence).casefold().strip()
                 if normalized not in evidence:
                     gaps.append(
                         "Removed an unsupported league-ranking claim; the supplied research "
