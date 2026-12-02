@@ -27,7 +27,10 @@ class MatchupFilterTests(unittest.TestCase):
     def test_empty_analysis_cache_is_not_considered_complete(self):
         cached = {
             "picks": [],
-            "touchdown_scorers": [],
+            "touchdown_scorers": [{
+                "player": "A.J. Brown", "team": "Philadelphia Eagles",
+                "market_line": "Anytime TD Yes (+200)", "market_source": "https://the-odds-api.com/",
+            }],
             "injury_impact": [],
             "player_research_summary": [],
             "analysis_version": 21,
@@ -205,7 +208,14 @@ class MatchupFilterTests(unittest.TestCase):
             "research_prompt_characters": 12000,
             "odds_api_status": "fetched",
             "odds_api_usage": {},
-            "picks": [],
+            "picks": [
+                {"market_type": "Player Prop", "player_or_team": "Jahmyr Gibbs",
+                 "bet_description": "Over 89.5 rushing yards", "market_line": "Over 89.5 (-110) — DraftKings",
+                 "market_source": "https://the-odds-api.com/", "market_quote_verified": True},
+                {"market_type": "Player Prop", "player_or_team": "A.J. Brown",
+                 "bet_description": "Anytime Touchdown", "market_line": "Anytime TD Yes (+200)",
+                 "market_source": "https://the-odds-api.com/", "market_quote_verified": True},
+            ],
             "model_only_picks": [],
             "underdog_analysis": [{
                 "underdog": "New England Patriots",
@@ -231,6 +241,8 @@ class MatchupFilterTests(unittest.TestCase):
         self.assertNotIn("MODEL-ONLY PROP LEANS (NOT VERIFIED SPORTSBOOK BETS)", values)
         self.assertNotIn("GAME-LEVEL BET (FULL GAME ONLY)", values)
         self.assertIn("Verified Anytime TD Market Line", values)
+        self.assertEqual(sheet["B14"].value, "Jahmyr Gibbs")
+        self.assertIn("A.J. Brown", values)
         self.assertIn("STATISTICAL GAME-LEVEL ANALYSIS — NO AI PICKS", values)
         self.assertIn("Last 5 Results", values)
         self.assertTrue(any(str(value).startswith("Statistical projection unavailable") for value in values))
