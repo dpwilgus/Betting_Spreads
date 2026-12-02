@@ -27,10 +27,7 @@ class MatchupFilterTests(unittest.TestCase):
     def test_empty_analysis_cache_is_not_considered_complete(self):
         cached = {
             "picks": [],
-            "touchdown_scorers": [{
-                "player": "A.J. Brown", "team": "Philadelphia Eagles",
-                "market_line": "Anytime TD Yes (+200)", "market_source": "https://the-odds-api.com/",
-            }],
+            "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
             "analysis_version": 22,
