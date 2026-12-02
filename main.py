@@ -241,7 +241,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     player_props = [
         pick for pick in picks
         if pick.get("market_type") == "Player Prop"
-        and not re.search(r"\\banytime\\s+(?:touchdown|td)\\b", str(pick.get("bet_description") or ""), re.IGNORECASE)
+        and not re.search(r"\banytime\s+(?:touchdown|td)\b", str(pick.get("bet_description") or ""), re.IGNORECASE)
         and pick.get("market_source") and pick.get("market_line")
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ]
