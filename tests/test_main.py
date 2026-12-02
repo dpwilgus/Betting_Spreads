@@ -193,8 +193,7 @@ class MatchupFilterTests(unittest.TestCase):
                  "available_markets": [], "requested_markets": []}
         cached_supplement = {"status": "cached", "quotes": [],
                              "usage": {"requests_remaining": 100}}
-        with patch("main.fetch_event_quotes", side_effect=[pass1, cached_supplement]), \\
-             patch("main.research_supports_first_td", return_value=False):
+        with patch("main.fetch_event_quotes", side_effect=[pass1, cached_supplement]), patch("main.research_supports_first_td", return_value=False):
             attach_sportsbook_quotes({"Away Team": "Bills", "Home Team": "Patriots"}, research)
         self.assertEqual(research["odds_api_usage"]["requests_remaining"], 90)
 
