@@ -241,6 +241,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     player_props = [
         pick for pick in picks
         if pick.get("market_type") == "Player Prop"
+        and not re.search(r"\\banytime\\s+(?:touchdown|td)\\b", str(pick.get("bet_description") or ""), re.IGNORECASE)
         and pick.get("market_source") and pick.get("market_line")
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ]
@@ -784,7 +785,7 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 21:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 22:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
