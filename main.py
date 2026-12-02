@@ -482,7 +482,8 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
             supplemental = fetch_event_quotes(game, SUPPLEMENTAL_PLAYER_MARKETS)
             quotes.extend(supplemental.get("quotes", []))
             pass2_status = supplemental.get("status", "unknown")
-            pass2_usage = supplemental.get("usage", {})
+            if pass2_status != "cached":
+                pass2_usage = supplemental.get("usage", {}) or pass2_usage
         except Exception as exc:
             # Supplemental markets are optional: never discard successful pass-1 quotes.
             supplemental_errors.append(
@@ -494,7 +495,8 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
             td_pass = fetch_event_quotes(game, PASS2_TD_MARKETS)
             quotes.extend(td_pass.get("quotes", []))
             td_status = td_pass.get("status", "unknown")
-            pass2_usage = td_pass.get("usage", {}) or pass2_usage
+            if td_status != "cached":
+                pass2_usage = td_pass.get("usage", {}) or pass2_usage
         except Exception as exc:
             supplemental_errors.append(
                 f"first-TD market supplement failed: {type(exc).__name__}: {exc}"
