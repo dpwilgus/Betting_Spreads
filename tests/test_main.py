@@ -10,6 +10,7 @@ from main import (
     _save_cached_analysis,
     _analysis_cache_path,
     _write_matchup_sheet,
+    attach_sportsbook_quotes,
     filter_requested_matchup,
     filter_sunday_games,
     requested_week,
@@ -185,6 +186,17 @@ class MatchupFilterTests(unittest.TestCase):
             "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=2026&seasontype=2&week=11",
         )
         self.assertEqual(scoreboard_url(), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
+
+    def test_cached_supplement_does_not_replace_live_odds_api_usage(self):
+        research = {"research_text": "Current matchup research", "sources": []}
+        pass1 = {"status": "fetched", "quotes": [], "usage": {"requests_remaining": 90},
+                 "available_markets": [], "requested_markets": []}
+        cached_supplement = {"status": "cached", "quotes": [],
+                             "usage": {"requests_remaining": 100}}
+        with patch("main.fetch_event_quotes", side_effect=[pass1, cached_supplement]), \\
+             patch("main.research_supports_first_td", return_value=False):
+            attach_sportsbook_quotes({"Away Team": "Bills", "Home Team": "Patriots"}, research)
+        self.assertEqual(research["odds_api_usage"]["requests_remaining"], 90)
 
     def test_matchup_sheet_omits_paid_only_sections_and_shows_compacted_status(self):
         workbook = Workbook()
