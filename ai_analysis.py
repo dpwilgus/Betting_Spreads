@@ -1439,7 +1439,8 @@ def _remove_unsupported_league_rank_claims(
         original = str(value or "").strip()
         if not original:
             return original
-        sentences = re.split(r"(?<=[.!?])\s+", original)
+        # Do not split at the abbreviation "No." in rankings such as "No. 1 pass defense".
+        sentences = re.split(r"(?<=[!?])\s+|(?<=\.)\s+(?!\d)", original)
         retained = []
         for sentence in sentences:
             if rank_claim.search(sentence):
