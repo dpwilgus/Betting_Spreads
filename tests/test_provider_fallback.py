@@ -59,13 +59,33 @@ class ProviderFallbackTests(unittest.TestCase):
         ), patch(
             "ai_providers.generate_json",
             return_value=({"summary": "Gemini"}, "gemini"),
-        ) as generate, patch.dict("os.environ", {"BETTING_AI_ENSEMBLE": "0"}):
+        ) as generate, patch.dict("os.environ", {}, clear=True):
             results, failures, configured = generate_json_ensemble("system", "user")
         self.assertEqual(configured, ["gemini", "nvidia"])
         self.assertEqual(results, [({"summary": "Gemini"}, "gemini")])
         self.assertEqual(failures, [])
         generate.assert_called_once()
         self.assertNotIn("provider_filter", generate.call_args.kwargs)
+
+    def test_provider_filter_failure_message_names_only_selected_provider(self):
+        groq = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        with patch(
+            "ai_providers.ensure_configured",
+            return_value=[(groq, "groq-key"), (nvidia, "nvidia-key")],
+        ), patch(
+            "ai_providers._SKIP_PROVIDER_FOR_RUN", set()
+        ), patch(
+            "ai_providers._call_provider",
+            side_effect=[RuntimeError("invalid JSON"), RuntimeError("invalid JSON")],
+        ), patch(
+            "ai_providers.time.sleep"
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "Provider 'groq' failed after retries"
+            ) as error:
+                generate_json("system", "user", provider_filter="groq")
+        self.assertNotIn("All configured AI providers failed", str(error.exception))
 
     def test_opt_in_ensemble_queries_each_configured_provider(self):
         gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
