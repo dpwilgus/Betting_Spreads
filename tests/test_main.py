@@ -1,10 +1,18 @@
 import unittest
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 from openpyxl import Workbook
 
 from main import (
     _cached_analysis_is_complete,
+    _save_cached_analysis,
+    _analysis_cache_path,
     _write_matchup_sheet,
+    attach_sportsbook_quotes,
     filter_requested_matchup,
+    filter_sunday_games,
     requested_week,
     scoreboard_url,
 )
@@ -21,33 +29,79 @@ class MatchupFilterTests(unittest.TestCase):
         cached = {
             "picks": [],
             "touchdown_scorers": [],
-            "sneaky_props": [],
             "injury_impact": [],
-            "underdog_analysis": [],
             "player_research_summary": [],
-            "analysis_version": 14,
+            "analysis_version": 22,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
-    def test_cache_with_any_usable_analysis_section_is_complete(self):
-        base = {
-            "picks": [],
-            "touchdown_scorers": [],
-            "sneaky_props": [],
+    def test_cache_with_exact_free_tier_counts_is_complete(self):
+        cached = {
+            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(5)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
-            "underdog_analysis": [],
             "player_research_summary": [],
-            "analysis_version": 14,
-            "ai_provider": "groq",
+            "analysis_version": 22,
+            "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
+            "ai_provider": "gemini",
         }
-        for section in (
-            "picks", "touchdown_scorers", "sneaky_props",
-            "injury_impact", "underdog_analysis",
-        ):
-            with self.subTest(section=section):
-                cached = {**base, section: [{"evidence": "validated output"}]}
-                self.assertTrue(_cached_analysis_is_complete(cached))
+        self.assertTrue(_cached_analysis_is_complete(cached))
+
+    def test_cache_rejects_player_prop_without_exact_quote_verification_flag(self):
+        cached = {
+            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5",
+                       "market_source": "https://the-odds-api.com/"} for _ in range(5)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)",
+                                   "market_source": "https://the-odds-api.com/"} for _ in range(3)],
+            "analysis_version": 22,
+            "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
+            "player_research_summary": [],
+            "ai_provider": "gemini",
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_rejects_pick_without_player_prop_market_type(self):
+        cached = {
+            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
+            "injury_impact": [],
+            "player_research_summary": [],
+            "analysis_version": 22,
+            "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
+            "ai_provider": "gemini",
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_rejects_malformed_pick_and_scorer_rows(self):
+        cached = {
+            "picks": [None] * 5,
+            "touchdown_scorers": [None] * 3,
+            "analysis_version": 22,
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_save_uses_atomic_replace_and_preserves_prior_file_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            game = {
+                "Away Team": "Away Team", "Home Team": "Home Team",
+                "Game Date (ET)": "2026-12-01",
+            }
+            with patch("main.application_directory", return_value=Path(directory)):
+                cache_path = _analysis_cache_path(game)
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text('{"prior": true}', encoding="utf-8")
+                with patch.object(Path, "replace", side_effect=OSError("simulated replace failure")):
+                    with self.assertRaises(OSError):
+                        _save_cached_analysis(game, {"new": True})
+                self.assertEqual(
+                    json.loads(cache_path.read_text(encoding="utf-8")),
+                    {"prior": True},
+                )
+                self.assertFalse(cache_path.with_suffix(cache_path.suffix + ".tmp").exists())
 
     def test_cache_without_current_version_or_provider_is_incomplete(self):
         cached = {
@@ -61,6 +115,38 @@ class MatchupFilterTests(unittest.TestCase):
         cached["analysis_version"] = 13
         cached["ai_provider"] = ""
         self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_requires_five_picks_and_complete_quality_status(self):
+        cached = {
+            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(4)],
+            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
+            "injury_impact": [],
+            "player_research_summary": [],
+            "analysis_version": 22,
+            "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {},
+            "ai_provider": "gemini",
+        }
+        self.assertFalse(_cached_analysis_is_complete(cached))
+        cached["picks"].append({"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"})
+        cached["analysis_quality_status"] = "DEGRADED"
+        self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_sunday_only_filter_uses_eastern_kickoff_date(self):
+        games = [
+            {"Away Team": "Sunday Early", "Home Team": "Sunday Home",
+             "event_start_utc": "2026-11-29T18:00:00Z"},
+            {"Away Team": "Sunday Night", "Home Team": "Sunday Night Home",
+             "event_start_utc": "2026-11-30T01:20:00Z"},
+            {"Away Team": "Monday", "Home Team": "Monday Home",
+             "event_start_utc": "2026-11-30T06:15:00Z"},
+        ]
+        selected = filter_sunday_games(games, enabled=True)
+        self.assertEqual(
+            [game["Away Team"] for game in selected],
+            ["Sunday Early", "Sunday Night"],
+        )
+        self.assertEqual(filter_sunday_games(games, enabled=False), games)
 
     def test_filter_selects_one_matchup_case_insensitively(self):
         result = filter_requested_matchup(self.games, ["--matchup", "patriots at lions"])
@@ -101,7 +187,17 @@ class MatchupFilterTests(unittest.TestCase):
         )
         self.assertEqual(scoreboard_url(), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
 
-    def test_matchup_sheet_displays_underdog_watch_and_compacted_status(self):
+    def test_cached_supplement_does_not_replace_live_odds_api_usage(self):
+        research = {"research_text": "Current matchup research", "sources": []}
+        pass1 = {"status": "fetched", "quotes": [], "usage": {"requests_remaining": 90},
+                 "available_markets": [], "requested_markets": []}
+        cached_supplement = {"status": "cached", "quotes": [],
+                             "usage": {"requests_remaining": 100}}
+        with patch("main.fetch_event_quotes", side_effect=[pass1, cached_supplement]), patch("main.research_supports_first_td", return_value=False):
+            attach_sportsbook_quotes({"Away Team": "Bills", "Home Team": "Patriots"}, research)
+        self.assertEqual(research["odds_api_usage"]["requests_remaining"], 90)
+
+    def test_matchup_sheet_omits_paid_only_sections_and_shows_compacted_status(self):
         workbook = Workbook()
         workbook.remove(workbook.active)
         game = {
@@ -120,7 +216,14 @@ class MatchupFilterTests(unittest.TestCase):
             "research_prompt_characters": 12000,
             "odds_api_status": "fetched",
             "odds_api_usage": {},
-            "picks": [],
+            "picks": [
+                {"market_type": "Player Prop", "player_or_team": "Jahmyr Gibbs",
+                 "bet_description": "Over 89.5 rushing yards", "market_line": "Over 89.5 (-110) — DraftKings",
+                 "market_source": "https://the-odds-api.com/", "market_quote_verified": True},
+                {"market_type": "Player Prop", "player_or_team": "A.J. Brown",
+                 "bet_description": "Anytime Touchdown", "market_line": "Anytime TD Yes (+200)",
+                 "market_source": "https://the-odds-api.com/", "market_quote_verified": True},
+            ],
             "model_only_picks": [],
             "underdog_analysis": [{
                 "underdog": "New England Patriots",
@@ -132,7 +235,10 @@ class MatchupFilterTests(unittest.TestCase):
                 "risk_factors": "Turnover variance",
                 "evidence_quality": "Moderate",
             }],
-            "touchdown_scorers": [],
+            "touchdown_scorers": [{
+                "player": "A.J. Brown", "team": "Philadelphia Eagles",
+                "market_line": "Anytime TD Yes (+200)", "market_source": "https://the-odds-api.com/",
+            }],
             "injury_impact": [],
             "sneaky_props": [],
             "data_gaps": [],
@@ -141,9 +247,17 @@ class MatchupFilterTests(unittest.TestCase):
         _write_matchup_sheet(workbook, game, analysis, set())
         sheet = workbook.worksheets[0]
         values = [cell.value for row in sheet.iter_rows() for cell in row if cell.value]
-        self.assertIn("UNDERDOG / UPSET WATCH", values)
-        self.assertIn("New England Patriots", values)
-        self.assertIn("+2.5", values)
+        self.assertNotIn("UNDERDOG / UPSET WATCH", values)
+        self.assertNotIn("SNEAKY PROPS & LADDER OPPORTUNITIES", values)
+        self.assertNotIn("MODEL-ONLY PROP LEANS (NOT VERIFIED SPORTSBOOK BETS)", values)
+        self.assertNotIn("GAME-LEVEL BET (FULL GAME ONLY)", values)
+        self.assertIn("Verified Anytime TD Market Line", values)
+        self.assertEqual(sheet["B14"].value, "Jahmyr Gibbs")
+        self.assertIn("A.J. Brown", values)
+        self.assertIn("STATISTICAL GAME-LEVEL ANALYSIS — NO AI PICKS", values)
+        self.assertIn("Last 5 Results", values)
+        self.assertTrue(any(str(value).startswith("Statistical projection unavailable") for value in values))
+        self.assertIn("INJURY / NEWS IMPACT ANALYSIS", values)
         self.assertIn("COMPACTED (12,000 chars)", sheet["A3"].value)
 
     def test_filter_rejects_unknown_matchup(self):

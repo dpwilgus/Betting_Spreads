@@ -187,7 +187,7 @@ class OddsApiMarketTests(unittest.TestCase):
         ]
         with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
              patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
-             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=None), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=1), \
              patch.object(sportsbook_odds, "_save_quota_state"), \
              patch.object(sportsbook_odds, "_save_cache"), \
              patch.object(sportsbook_odds, "_request_json", side_effect=responses) as request:

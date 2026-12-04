@@ -17,7 +17,7 @@ import certifi
 import keyring
 
 SERVICE_NAME = "Betting Spreads"
-PROVIDER_ORDER = ("gemini", "groq", "openrouter", "nvidia")  # Every configured provider participates in the ensemble.
+PROVIDER_ORDER = ("gemini", "groq", "openrouter", "nvidia")  # Ordered fallback chain; ensemble is opt-in.
 _SKIP_PROVIDER_FOR_RUN: set[str] = set()
 _CONFIGURED_PROVIDERS_CACHE: list[tuple["Provider", str]] | None = None
 _PROVIDER_USAGE: dict[str, dict[str, int]] = {}
@@ -189,8 +189,8 @@ def ensure_configured() -> list[tuple[Provider, str]]:
 
 def _configured_providers() -> list[tuple[Provider, str]]:
     configured = []
-    # AI_PROVIDER_ORDER changes preference only; it must not silently disable
-    # other configured free providers from the multi-model analysis.
+    # AI_PROVIDER_ORDER changes fallback preference; other configured providers
+    # remain available if an earlier provider fails or returns invalid output.
     preferred = [
         part.strip().lower()
         for part in os.environ.get("AI_PROVIDER_ORDER", "").split(",")
@@ -467,7 +467,7 @@ def generate_json(
             except (ValueError, KeyError, RuntimeError) as exc:
                 # Give the same provider actionable validation feedback instead of
                 # spending a retry on an identical prompt. This is especially useful
-                # for structured fields such as the required underdog assessment.
+                # for structured fields such as the required output schema.
                 if attempt == 0:
                     request_user_prompt = (
                         provider_user
@@ -486,8 +486,13 @@ def generate_json(
                 break
 
     details = "\n".join(failures)
+    failure_summary = (
+        f"Provider '{provider_filter}' failed after retries."
+        if provider_filter
+        else "All configured AI providers failed."
+    )
     raise RuntimeError(
-        "All configured AI providers failed. Check provider quotas, keys, and model availability. "
+        failure_summary + " Check provider quotas, keys, and model availability. "
         "The independent NFL research step still runs before AI analysis.\n" + details
     )
 
@@ -498,9 +503,22 @@ def generate_json_ensemble(
     validator: Callable[[dict[str, Any]], None] | None = None,
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
 ) -> tuple[list[tuple[dict[str, Any], str]], list[str], list[str]]:
-    """Ask every configured provider for an independent analysis; retain healthy responses."""
+    """Use one successful provider with automatic fallback; opt into multi-model voting explicitly."""
     configured = ensure_configured()
     configured_names = [provider.name for provider, _ in configured]
+    # Free-tier default: use the first successful provider with automatic fallback.
+    # Set BETTING_AI_ENSEMBLE=1 only to opt into multi-provider ensemble voting.
+    ensemble_setting = os.environ.get("BETTING_AI_ENSEMBLE", "0").strip().lower()
+    ensemble_enabled = ensemble_setting not in {"0", "false", "no", "off"}
+    if not ensemble_enabled:
+        result, provider_name = generate_json(
+            system_prompt,
+            user_prompt,
+            validator=validator,
+            prompt_factory=prompt_factory,
+        )
+        return [(result, provider_name)], [], configured_names
+
     results: list[tuple[dict[str, Any], str]] = []
     failures: list[str] = []
     for provider, _key in configured:
@@ -516,8 +534,8 @@ def generate_json_ensemble(
         except Exception as exc:
             failures.append(f"{provider.name}: {exc}")
     if not results:
-        details = "\\n".join(failures)
+        details = "\n".join(failures)
         raise RuntimeError(
-            "No configured AI provider returned a valid matchup analysis.\\n" + details
+            "No configured AI provider returned a valid matchup analysis.\n" + details
         )
     return results, failures, configured_names

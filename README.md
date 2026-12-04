@@ -95,16 +95,16 @@ Provider plan limits and market coverage can change. Check the provider's usage 
 ## Workbook contents
 
 - **Weekly Matchups:** kickoff in Eastern Time, away team, home team, ESPN betting line, and game status.
-- **One tab per matchup:** matchup summary, expected game script, verified sportsbook player props when lines/prices are available, a separate model-only prop-lean section when they are not, separate game-level bets, up to three touchdown scorer candidates, injury impacts, a researched player pool with season/recent evidence and reasons for selection (including injury replacements), confidence ratings, model-estimated probabilities, data limitations, and source links.
+- **One tab per matchup:** matchup summary, expected game script, a target of five verified sportsbook player props (no model-only picks) and three verified anytime-touchdown props, a separate deterministic statistical game-level analysis, injury/news impacts, season and last-five team scoring/ATS evidence, data limitations, and a source index with clickable links.
 - The redundant Spread and Sportsbook columns are intentionally omitted from the main schedule sheet.
 
 ## Research and probability limitations
 
 - ESPN's public scoreboard endpoint supplies the schedule and available game line. It is unofficial and may change without notice.
 - ESPN game summaries, rosters, depth charts, player game logs, team statistics, team-news headlines, and available team injury endpoints are fetched independently of the AI provider. The collector researches a broader core player pool and adds next-man-up candidates for relevant injuries before AI analysis. Candidate evidence is retained in the workbook even when the AI does not recommend that player. The selected AI provider analyzes this evidence; it does not automatically have web search. Current player-prop prices must be independently present in the evidence to be labeled verified.
-- A market line is labeled **Not verified** when the research cannot confirm a live sportsbook offer. A model play threshold is an analytical target, not a claim that a sportsbook currently offers that number.
+- Every recommended player prop and anytime-touchdown prop must match an exact live Odds API quote, including player, market, side, point where applicable, price, sportsbook, and retrieval/source evidence. Unverified or model-only props are removed and never shown as bets. If fewer than five player props or three anytime-TD quotes survive, the matchup is marked **DEGRADED** and the shortfall is disclosed; the app never invents a replacement.
 - Estimated hit probabilities and 1–10 confidence ratings are research estimates, not guarantees or independently audited forecasts. Confidence reflects the reliability of available data and the stability of the estimate; it is not the same as probability.
-- Player props target five per matchup, with a preferred minimum of three when the evidence supports them; fewer than three are allowed only when fewer than three worthwhile picks qualify, and more than five are allowed when additional picks meet the quality standard. Game-level bets appear in a separate section. ESPN Core injury statuses are applied as a deterministic safety check so players listed Out, Doubtful, or on injured reserve are removed from player-prop and touchdown recommendations. The analyst is instructed not to invent stats or lines or pad recommendations. Sources and material data gaps are included in each game tab.
+- The game-level section is calculated without an AI model. It compares each team's season points scored/allowed per game with its last-five-game scoring/allowance averages, shows ESPN ATS season and last-five records when available, projects each team's points, and compares the projected margin and combined total with verified sportsbook spread/total quotes. The methodology is shown in the workbook. Missing source data is labeled unavailable rather than estimated. ESPN Core injury statuses are applied as a deterministic safety check so players listed Out, Doubtful, or on injured reserve are removed from player-prop and touchdown recommendations. Research source URLs and material data gaps are included in each game tab.
 - API use is subject to each selected provider's free-tier limits or paid pricing. An internet connection is required. Provider fallback does not combine quotas and cannot guarantee uninterrupted free access.
 
 This tool is for research and informational purposes only. It does not guarantee outcomes or constitute financial advice.
@@ -161,4 +161,20 @@ Push a version tag (for example, `v2.0.0`) to trigger GitHub Actions. It builds 
 ```bash
 git tag v2.0.0
 git push origin v2.0.0
+```
+
+## Free-tier analysis profile
+
+The free-first branch uses one successful AI provider per matchup by default. The provider chain automatically falls back to the next configured provider when a request fails, is truncated, or returns invalid analysis. It does not spend tokens querying every configured provider for an ensemble by default.
+
+The compact free-tier workbook targets five ranked verified betting opportunities and three verified anytime-touchdown candidates when evidence supports them; evidence-limited matchups are marked DEGRADED with the supported subset and shortfall disclosed. It also includes material injury/news impact and source links. It omits sneaky props and underdog/upset watch. The single optional game-level recommendation is restricted to full-game moneyline, spread, or total markets; first-half and first-quarter markets are excluded.
+
+To opt into the more expensive multi-provider ensemble when desired, set `BETTING_AI_ENSEMBLE=1` before launching. Without that setting, configured providers remain available as automatic fallbacks. The research prompt budget is capped at 24,000 characters, while prioritizing verified quotes, injury/news, and balanced player usage evidence.
+
+### Run only the Sunday slate
+
+To analyze only games kicking off on Sunday in Eastern Time (excluding Thursday, Friday, and Monday games in the same NFL week):
+
+```bash
+python main.py --week 12 --sunday-only
 ```

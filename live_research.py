@@ -9,6 +9,8 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
 
@@ -1017,9 +1019,26 @@ def _adam_schefter_news() -> list[dict[str, Any]]:
 
 
 
+def _is_newer_full_timestamp(candidate: str, existing: str) -> bool:
+    """Compare dated news only when both sources provide an actual timestamp."""
+    if "T" not in str(candidate or "") or "T" not in str(existing or ""):
+        return False
+    try:
+        candidate_dt = datetime.fromisoformat(str(candidate).replace("Z", "+00:00"))
+        existing_dt = datetime.fromisoformat(str(existing).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+    if candidate_dt.tzinfo is None:
+        candidate_dt = candidate_dt.replace(tzinfo=timezone.utc)
+    if existing_dt.tzinfo is None:
+        existing_dt = existing_dt.replace(tzinfo=timezone.utc)
+    return candidate_dt >= existing_dt
+
+
 def _confirmed_starting_qb_news(
     player_name: str,
     articles: list[dict[str, Any]],
+    opponent_name: str = "",
 ) -> dict[str, Any] | None:
     """Find dated team-news evidence explicitly saying this QB will start."""
     for article in articles:
@@ -1028,13 +1047,51 @@ def _confirmed_starting_qb_news(
         headline = str(article.get("headline") or article.get("title") or "")
         description = str(article.get("description") or article.get("summary") or "")
         text = f"{headline} {description}"
-        if not re.search(re.escape(player_name), text, flags=re.I):
+        player_aliases = list(dict.fromkeys([
+            player_name,
+            str(player_name).split()[-1] if str(player_name).split() else "",
+        ]))
+        if not any(alias and re.search(re.escape(alias), text, flags=re.I) for alias in player_aliases):
             continue
-        if re.search(
-            r"\b(?:will start|to start|named (?:the )?starter|named .*starting quarterback|starting quarterback|starting QB|start Sunday|start this week)\b",
-            text,
-            flags=re.I,
-        ):
+        # Only promote a news-reported starter when the report explicitly names
+        # this matchup's opponent. Generic "will start" headlines may describe
+        # a previous game and must not override the current depth chart.
+        normalized_text = re.sub(r"\b(vs|versus)\.", r"\1", text, flags=re.I)
+        player_clauses = [
+            clause for clause in re.split(r"[.;!?]", normalized_text)
+            if any(alias and re.search(re.escape(alias), clause, flags=re.I) for alias in player_aliases)
+        ]
+        opponent_tokens = [str(opponent_name or "").strip()]
+        if opponent_tokens[0]:
+            opponent_parts = opponent_tokens[0].split()
+            opponent_tokens.append(opponent_parts[-1])
+            if len(opponent_parts) > 1:
+                opponent_tokens.append(" ".join(opponent_parts[:-1]))
+        confirmed_clause = False
+        for player_clause in player_clauses:
+            opponent_mentioned = any(
+                token and re.search(
+                    r"\b(?:against|vs\.?|versus|at)\s+(?:the\s+)?"
+                    + re.escape(token) + r"\b",
+                    player_clause,
+                    flags=re.I,
+                )
+                for token in opponent_tokens
+            )
+            positive_start = re.search(
+                r"\b(?:will start|to start|set to start|expected to start|will be starting|"
+                r"named (?:the )?starter|named .*starting quarterback|starting quarterback|"
+                r"starting QB|start Sunday|start this week)\b",
+                player_clause, flags=re.I,
+            )
+            negative_start = re.search(
+                r"\b(?:will not|won't|is not|isn't|not expected|not likely|unlikely to)\b.{0,35}\bstart(?:ing)?\b",
+                player_clause, flags=re.I,
+            )
+            if opponent_mentioned and positive_start and not negative_start:
+                confirmed_clause = True
+                break
+        if confirmed_clause:
             published = str(article.get("published") or article.get("lastModified") or "")
             if published:
                 return {
@@ -1076,233 +1133,6 @@ def _team_news(team_id: str) -> dict[str, Any]:
 
 
 
-def reset_research_cache() -> None:
-    """Clear per-slate ESPN caches so a later run never reuses stale data."""
-    _team_statistics.cache_clear()
-    _team_news.cache_clear()
-    _team_roster_players.cache_clear()
-    _team_depth_chart.cache_clear()
-    _player_gamelog.cache_clear()
-    _core_team_injuries.cache_clear()
-
-def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
-    event_id = str(game.get("event_id", "")).strip()
-    retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    sources = [{
-        "title": "ESPN NFL scoreboard",
-        "url": "https://www.espn.com/nfl/scoreboard",
-    }]
-    sections = [
-        "INDEPENDENT LIVE NFL RESEARCH",
-        f"Matchup: {game.get('Away Team', 'Away')} at {game.get('Home Team', 'Home')}",
-        f"Kickoff (ET): {game.get('Game Date (ET)', 'Unknown')}",
-        f"Scoreboard line: {game.get('Betting Line', 'Unavailable')}",
-        f"Research retrieved (UTC): {retrieved_at}",
-    ]
-
-    sections.append(
-        "MARKET DATA RULE: Pickcenter quotes are ESPN-displayed sportsbook snapshots. "
-        "Use the named provider and retrieval timestamp. Do not describe them as guaranteed "
-        "current prices. If no pickcenter quote is supplied, market prices are unverified. "
-        "No player-prop market is claimed unless an actual prop line and price appear in the evidence."
-    )
-
-    team_stat_sections: list[str] = []
-    player_stat_sections: list[str] = []
-    injury_sections: list[str] = []
-    injury_statuses: list[dict[str, Any]] = []
-    rosters: dict[str, list[str]] = {}
-    verified_game_markets: list[dict[str, Any]] = []
-
-    if not event_id:
-        sections.append("No ESPN event ID was supplied; only scoreboard context is available.")
-    else:
-        api_url = ESPN_SUMMARY.format(event_id=event_id)
-        sources.insert(0, {
-            "title": "ESPN matchup game page",
-            "url": f"https://www.espn.com/nfl/game/_/gameId/{event_id}",
-        })
-        try:
-            data = _get_json(api_url)
-            compact = _compact_summary(data, retrieved_at)
-            verified_game_markets = _compact_pickcenter(data, retrieved_at)
-            sections.extend([
-                "ESPN MATCHUP, PLAYER, INJURY, MARKET AND RECENT-GAME DATA:",
-                compact,
-            ])
-            sources.append({"title": "ESPN game summary data", "url": api_url})
-
-            teams = {
-                str(game.get("away_team_id", "")): game.get("Away Team", "Away team"),
-                str(game.get("home_team_id", "")): game.get("Home Team", "Home team"),
-            }
-            teams.pop("", None)
-            for competition in data.get("header", {}).get("competitions", []):
-                for competitor in competition.get("competitors", []):
-                    team = competitor.get("team") or {}
-                    if team.get("id"):
-                        teams[str(team["id"])] = team.get("displayName", "Team")
-
-            for team_id, team_name in teams.items():
-                try:
-                    roster_players = list(_team_roster_players(team_id))
-                    roster_names = [player["name"] for player in roster_players]
-                    roster_quarterbacks_by_team[team_name] = [
-                        str(player.get("name") or "")
-                        for player in roster_players
-                        if str(player.get("position") or "").upper() == "QB"
-                        and player.get("name")
-                    ]
-                    if roster_names:
-                        rosters[team_name] = roster_names
-                        roster_url = (
-                            "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
-                            f"teams/{team_id}/roster"
-                        )
-                        sources.append({
-                            "title": f"ESPN current roster — {team_name}",
-                            "url": roster_url,
-                        })
-                        sections.append(
-                            f"CURRENT ESPN ACTIVE TEAM ROSTER — {team_name}: "
-                            + ", ".join(roster_names)
-                        )
-                        try:
-                            depth_chart = _team_depth_chart(team_id)
-                            depth_chart_url = (
-                                "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
-                                f"teams/{team_id}/depthcharts"
-                            )
-                            sources.append({
-                                "title": f"ESPN offensive depth chart — {team_name}",
-                                "url": depth_chart_url,
-                            })
-                            selected_players = _select_research_players(
-                                roster_players, depth_chart
-                            )
-                            selection_basis = "ESPN depth-chart candidates; usage status assessed from game logs"
-                        except Exception as exc:
-                            selected_players = _select_research_players(roster_players)
-                            selection_basis = (
-                                f"roster-order fallback candidates; depth chart unavailable "
-                                f"({type(exc).__name__})"
-                            )
-                        player_records = []
-                        for player in selected_players:
-                            gamelog_url = (
-                                "https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/"
-                                f"athletes/{player['id']}/gamelog?season={datetime.now(timezone.utc).year}&seasontype=2"
-                            )
-                            try:
-                                gamelog = _fetch_player_gamelog(
-                                    player["id"], datetime.now(timezone.utc).year
-                                )
-                                player_records.append({
-                                    "player": player["name"],
-                                    "position": player["position"],
-                                    "research_reason": player.get("research_reason", ""),
-                                    "usage_and_recent_stats": _compact_player_gamelog(
-                                        gamelog, player["position"]
-                                    ),
-                                })
-                                sources.append({
-                                    "title": f"ESPN player game log — {player['name']}",
-                                    "url": gamelog_url,
-                                })
-                            except Exception as exc:
-                                player_records.append({
-                                    "player": player["name"],
-                                    "position": player["position"],
-                                    "research_reason": player.get("research_reason", ""),
-                                    "game_log_unavailable": type(exc).__name__,
-                                })
-                        if player_records:
-                            player_stat_sections.append(
-                                f"ESPN CURRENT-SEASON PLAYER GAME LOGS — {team_name} "
-                                f"(selected by {selection_basis}; retrieved {retrieved_at}; regular season): "
-                                + json.dumps(
-                                    player_records,
-                                    ensure_ascii=False,
-                                    separators=(",", ":"),
-                                )
-                            )
-                    else:
-                        sections.append(f"ESPN roster returned no player names for {team_name}.")
-                except Exception as exc:
-                    sections.append(
-                        f"ESPN roster unavailable for {team_name}: {type(exc).__name__}"
-                    )
-
-            sections.extend(news_sections)
-
-            for team_id, team_name in teams.items():
-                endpoint_name = "statistics"
-                endpoint_url = (
-                    "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
-                    f"teams/{team_id}/{endpoint_name}"
-                )
-                try:
-                    compact_team_data = _team_statistics(team_id)
-                    team_stat_sections.append(
-                        f"ESPN CURRENT-SEASON TEAM STATISTICS — {team_name}: "
-                        + json.dumps(
-                            compact_team_data,
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        )
-                    )
-                    sources.append({
-                        "title": f"ESPN {endpoint_name} — {team_name}",
-                        "url": endpoint_url,
-                    })
-                except Exception as exc:
-                    sections.append(
-                        f"ESPN {endpoint_name} endpoint unavailable for {team_name}: {exc}"
-                    )
-            # Keep game-summary injuries as supplemental evidence even when
-            # the Core API returns injuries for only one of the two teams.
-            summary_injuries = _compact_injuries(data.get("injuries", []))
-            if summary_injuries:
-                injury_sections.append(
-                    "ESPN GAME SUMMARY INJURY DATA: "
-                    + json.dumps(
-                        summary_injuries,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    )
-                )
-
-        except Exception as exc:
-            sections.append(f"ESPN game-summary request failed: {exc}")
-
-    # Player usage is essential for prop/TD evaluation. Keep it ahead of injury
-    # context so prompt trimming cannot silently remove one team's game logs.
-    sections.extend(player_stat_sections)
-    sections.extend(injury_sections)
-    sections.extend(team_stat_sections)
-
-    seen, unique = set(), []
-    for source in sources:
-        if source["url"] not in seen:
-            seen.add(source["url"])
-            unique.append(source)
-
-    return {
-        "research_text": "\n\n".join(sections),
-        "sources": unique,
-        "rosters": rosters,
-        "injury_statuses": injury_statuses,
-        "verified_game_markets": verified_game_markets,
-    }
-
-    """Fetch one player's current-season game log; shared across matchup sheets."""
-    url = (
-        "https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/"
-        f"athletes/{athlete_id}/gamelog?season={season}&seasontype=2"
-    )
-    return _compact_player_data(_get_json(url, timeout=15))
-
-
 def _compact_player_data(value: Any, depth: int = 0) -> Any:
     """Bound player game-log payloads while retaining labels, dates, opponents and stats."""
     if depth > 6:
@@ -1340,9 +1170,143 @@ def _team_statistics(team_id: str) -> dict[str, Any]:
     return _compact_team_stats(_get_json(endpoint_url, timeout=15))
 
 
+@lru_cache(maxsize=32)
+def _team_schedule(team_id: str, season: int) -> dict[str, Any]:
+    """Fetch the team's season schedule for recent completed-game scoring form."""
+    url = (
+        "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+        f"teams/{team_id}/schedule?season={season}&seasontype=2"
+    )
+    return _get_json(url, timeout=20)
+
+
+@lru_cache(maxsize=32)
+def _team_ats_record(team_id: str, season: int) -> dict[str, Any]:
+    """Fetch ESPN's season ATS feed and resolve its first level of record references."""
+    url = (
+        "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+        f"seasons/{season}/types/2/teams/{team_id}/ats?limit=100"
+    )
+    payload = _get_json(url, timeout=20)
+    items = payload.get("items", []) if isinstance(payload, dict) else []
+    expanded = []
+    for item in items[:20] if isinstance(items, list) else []:
+        ref = item.get("$ref") if isinstance(item, dict) else None
+        if ref:
+            try:
+                expanded.append(_get_json(ref, timeout=12))
+            except Exception:
+                continue
+        else:
+            expanded.append(item)
+    if expanded:
+        payload = dict(payload)
+        payload["items"] = expanded
+    return payload
+
+
+def _extract_recent_team_results(
+    payload: dict[str, Any],
+    team_id: str,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Extract recent completed scores from ESPN's team schedule response."""
+    events = payload.get("events") or payload.get("items") or []
+    results = []
+    for event in events if isinstance(events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        competitions = event.get("competitions") or []
+        competition = competitions[0] if competitions and isinstance(competitions[0], dict) else {}
+        competitors = competition.get("competitors") or []
+        own = next((
+            item for item in competitors
+            if isinstance(item, dict)
+            and str((item.get("team") or {}).get("id") or item.get("id") or "") == str(team_id)
+        ), None)
+        if not own or len(competitors) < 2:
+            continue
+        status = (
+            competition.get("status", {}).get("type", {}).get("state")
+            or event.get("status", {}).get("type", {}).get("state")
+            or ""
+        )
+        if status not in {"post"} and not (
+            competition.get("status", {}).get("type", {}).get("completed")
+            or event.get("status", {}).get("type", {}).get("completed")
+        ):
+            continue
+        opponent = next((item for item in competitors if item is not own), None)
+        if not opponent:
+            continue
+        try:
+            own_score = own.get("score", "")
+            opponent_score_value = opponent.get("score", "")
+            if isinstance(own_score, dict):
+                own_score = own_score.get("value", own_score.get("displayValue", ""))
+            if isinstance(opponent_score_value, dict):
+                opponent_score_value = opponent_score_value.get(
+                    "value", opponent_score_value.get("displayValue", "")
+                )
+            team_score = float(str(own_score).replace(",", ""))
+            opponent_score = float(str(opponent_score_value).replace(",", ""))
+        except (TypeError, ValueError):
+            continue
+        opponent_team = opponent.get("team") or {}
+        team = own.get("team") or {}
+        results.append({
+            "date": str(competition.get("date") or event.get("date") or ""),
+            "opponent": opponent_team.get("displayName") or opponent_team.get("name") or "Unknown",
+            "team_score": team_score,
+            "opponent_score": opponent_score,
+            "home_away": own.get("homeAway", ""),
+            "result": "W" if team_score > opponent_score else "L" if team_score < opponent_score else "T",
+        })
+    results.sort(key=lambda item: item.get("date", ""), reverse=True)
+    return results[:max(1, int(limit))]
+
+
+def _extract_ats_summaries(payload: Any) -> list[dict[str, str]]:
+    """Collect labeled W-L-P/ATS summaries from ESPN's nested record payload."""
+    found: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    record_pattern = re.compile(r"\b\d+\s*[-–]\s*\d+(?:\s*[-–]\s*\d+)?\b")
+
+    def walk(value: Any, path: str = "") -> None:
+        if isinstance(value, dict):
+            label_value = (
+                value.get("name") or value.get("displayName")
+                or value.get("label") or value.get("type") or path
+            )
+            if isinstance(label_value, dict):
+                label_value = (
+                    label_value.get("name") or label_value.get("displayName")
+                    or label_value.get("abbreviation") or path
+                )
+            label = str(label_value)
+            for key in ("summary", "displayValue", "record", "value"):
+                candidate = value.get(key)
+                if isinstance(candidate, str) and record_pattern.search(candidate):
+                    item = (label[:100], candidate[:100])
+                    if item not in seen:
+                        seen.add(item)
+                        found.append({"label": item[0], "record": item[1]})
+            for key, child in value.items():
+                if key != "$ref":
+                    walk(child, f"{path}.{key}" if path else key)
+        elif isinstance(value, list):
+            for index, child in enumerate(value[:40]):
+                walk(child, f"{path}[{index}]")
+
+    walk(payload)
+    return found[:20]
+
+
 def reset_research_cache() -> None:
     """Clear per-slate ESPN caches so a later run never reuses stale data."""
     _team_statistics.cache_clear()
+    _team_schedule.cache_clear()
+    _team_ats_record.cache_clear()
     _team_news.cache_clear()
     _team_roster_players.cache_clear()
     _team_depth_chart.cache_clear()
@@ -1372,6 +1336,47 @@ def _compact_injury_prompt_reports(
             "comment": str(report.get("comment") or "")[:90],
         })
     return compact
+
+
+def _collect_independent_news(team_names: list[str], max_items: int = 8) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Fetch current matchup/team reporting through Google News RSS, independent of ESPN."""
+    query = " OR ".join(f'"{name}"' for name in team_names if name)
+    if not query:
+        return [], []
+    search_terms = [
+        f"({query}) NFL injury practice report starters",
+        f"({query}) NFL offensive coordinator player usage matchup",
+    ]
+    articles: list[dict[str, str]] = []
+    sources: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for term in search_terms:
+        url = "https://news.google.com/rss/search?q=" + urllib.parse.quote(term + " when:7d") + "&hl=en-US&gl=US&ceid=US:en"
+        try:
+            request = urllib.request.Request(url, headers=HEADERS)
+            context = ssl.create_default_context(cafile=certifi.where())
+            with urllib.request.urlopen(request, timeout=12, context=context) as response:
+                payload = response.read()
+            root = ET.fromstring(payload)
+            for item in root.findall("./channel/item"):
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                published = (item.findtext("pubDate") or "").strip()
+                description = re.sub(r"<[^>]+>", " ", item.findtext("description") or "")
+                description = re.sub(r"\s+", " ", description).strip()
+                if not title or not link or link in seen_urls:
+                    continue
+                seen_urls.add(link)
+                articles.append({
+                    "title": title[:240], "url": link,
+                    "published": published[:100], "summary": description[:500],
+                })
+                sources.append({"title": title[:180], "url": link})
+                if len(articles) >= max_items:
+                    return articles, sources
+        except Exception:
+            continue
+    return articles, sources
 
 
 def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
@@ -1406,7 +1411,23 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     news_articles_by_team: dict[str, list[dict[str, Any]]] = {}
     roster_quarterbacks_by_team: dict[str, list[str]] = {}
     confirmed_starting_qbs: dict[str, str] = {}
+    confirmed_starting_qb_dates: dict[str, str] = {}
     verified_game_markets: list[dict[str, Any]] = []
+    team_statistics: dict[str, Any] = {}
+    team_recent_results: dict[str, list[dict[str, Any]]] = {}
+    team_ats_records: dict[str, list[dict[str, str]]] = {}
+
+    # Team identifiers and season are available from the scoreboard even if
+    # the richer event-summary endpoint times out or returns malformed data.
+    teams = {
+        str(game.get("away_team_id", "")): game.get("Away Team", "Away team"),
+        str(game.get("home_team_id", "")): game.get("Home Team", "Home team"),
+    }
+    teams.pop("", None)
+    try:
+        season_year = int(game.get("Season") or game.get("season") or datetime.now(timezone.utc).year)
+    except (TypeError, ValueError):
+        season_year = datetime.now(timezone.utc).year
 
     if not event_id:
         sections.append("No ESPN event ID was supplied; only scoreboard context is available.")
@@ -1418,6 +1439,16 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
         })
         try:
             data = _get_json(api_url)
+            season_metadata = (data.get("header") or {}).get("season") or {}
+            event_season = (
+                season_metadata.get("year") if isinstance(season_metadata, dict)
+                else season_metadata
+            )
+            season_candidate = event_season or game.get("Season") or game.get("season")
+            try:
+                season_year = int(season_candidate)
+            except (TypeError, ValueError):
+                season_year = datetime.now(timezone.utc).year
             compact = _compact_summary(data, retrieved_at)
             verified_game_markets = _compact_pickcenter(data, retrieved_at)
             sections.extend([
@@ -1502,6 +1533,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             + ", ".join(roster_names)
                         )
                         team_injuries = team_injuries_by_id.get(team_id, [])
+                        depth_chart = None
                         try:
                             depth_chart = _team_depth_chart(team_id)
                             depth_chart_url = (
@@ -1528,6 +1560,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                 "and defensive starters at high-impact positions"
                             )
                         except Exception as exc:
+                            # The same malformed depth-chart payload must not be parsed
+                            # again below when building QB labels or game-log candidates.
+                            depth_chart = None
                             selected_players = _select_research_players(
                                 roster_players, injury_reports=team_injuries, team_name=team_name
                             )
@@ -1543,15 +1578,54 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                             }
                             for player in selected_players
                         ]
+                        depth_qb_ids = (
+                            _extract_depth_chart_ids(depth_chart).get("QB", [])
+                            if isinstance(depth_chart, dict) else []
+                        )
+                        roster_by_id = {str(player.get("id")): player for player in roster_players}
+                        chart_players_by_id = {
+                            player["id"]: player for player in _extract_roster_players(depth_chart)
+                            if player.get("id")
+                        } if isinstance(depth_chart, dict) else {}
+                        depth_qb_names = []
+                        depth_qb_labels = []
+                        for rank, athlete_id in enumerate(depth_qb_ids, 1):
+                            chart_player = roster_by_id.get(athlete_id) or chart_players_by_id.get(athlete_id)
+                            resolved_name = str(chart_player.get("name") or "") if chart_player else ""
+                            if resolved_name:
+                                depth_qb_names.append(resolved_name)
+                                depth_qb_labels.append(f"QB{rank}: {resolved_name}")
+                            else:
+                                depth_qb_labels.append(
+                                    f"QB{rank}: Unknown (depth-chart player missing from roster response)"
+                                )
+                        if not depth_qb_names and isinstance(depth_chart, dict):
+                            depth_qb_names = [
+                                player["name"] for player in _extract_roster_players(depth_chart)
+                                if player.get("position") == "QB" and player.get("name")
+                            ]
+                            depth_qb_labels = [
+                                f"QB{index}: {name}" for index, name in enumerate(depth_qb_names, 1)
+                            ]
+                        if depth_qb_names:
+                            roster_quarterbacks_by_team[team_name] = list(dict.fromkeys(
+                                roster_quarterbacks_by_team.get(team_name, []) + depth_qb_names
+                            ))
+                            sections.append(
+                                f"ESPN OFFENSIVE DEPTH CHART QUARTERBACKS — {team_name}: "
+                                + "; ".join(depth_qb_labels)
+                                + ". Treat QB1 as the current depth-chart leader unless newer dated team news "
+                                "explicitly confirms a different starter."
+                            )
                         player_records = []
                         for player in selected_players:
                             gamelog_url = (
                                 "https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/"
-                                f"athletes/{player['id']}/gamelog?season={datetime.now(timezone.utc).year}&seasontype=2"
+                                f"athletes/{player['id']}/gamelog?season={season_year}&seasontype=2"
                             )
                             try:
                                 gamelog = _fetch_player_gamelog(
-                                    player["id"], datetime.now(timezone.utc).year
+                                    player["id"], season_year
                                 )
                                 player_records.append({
                                     "player": player["name"],
@@ -1570,6 +1644,60 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                     "player": player["name"],
                                     "position": player["position"],
                                     "research_reason": player.get("research_reason", ""),
+                                    "game_log_unavailable": type(exc).__name__,
+                                })
+                        # Out/IR starters are not prop candidates, but their workload
+                        # is essential to validate the size of an injury and its likely
+                        # beneficiaries. Fetch a small, separate evidence-only set.
+                        recorded_names = {
+                            re.sub(r"[^a-z0-9]", "", str(record.get("player") or "").casefold())
+                            for record in player_records
+                        }
+                        injury_subjects = []
+                        for report in team_injuries:
+                            status = str(report.get("status") or "").casefold()
+                            if not re.search(r"\b(?:out|injured reserve|reserve/injured|ir)\b", status):
+                                continue
+                            report_name = re.sub(
+                                r"[^a-z0-9]", "", str(report.get("player") or "").casefold()
+                            )
+                            if not report_name or report_name in recorded_names:
+                                continue
+                            roster_match = next((
+                                item for item in roster_players
+                                if re.sub(r"[^a-z0-9]", "", str(item.get("name") or "").casefold())
+                                == report_name
+                            ), None)
+                            if not roster_match or not roster_match.get("id"):
+                                continue
+                            injury_subjects.append(roster_match)
+                            recorded_names.add(report_name)
+                            if len(injury_subjects) >= 3:
+                                break
+                        for player in injury_subjects:
+                            gamelog_url = (
+                                "https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/"
+                                f"athletes/{player['id']}/gamelog?season={season_year}&seasontype=2"
+                            )
+                            try:
+                                gamelog = _fetch_player_gamelog(player["id"], season_year)
+                                player_records.append({
+                                    "player": player["name"],
+                                    "position": player.get("position", ""),
+                                    "research_reason": "injury-subject workload evidence only; not a prop candidate",
+                                    "usage_and_recent_stats": _compact_player_gamelog(
+                                        gamelog, player.get("position", "")
+                                    ),
+                                })
+                                sources.append({
+                                    "title": f"ESPN injury-subject game log — {player['name']}",
+                                    "url": gamelog_url,
+                                })
+                            except Exception as exc:
+                                player_records.append({
+                                    "player": player["name"],
+                                    "position": player.get("position", ""),
+                                    "research_reason": "injury-subject workload evidence only; not a prop candidate",
                                     "game_log_unavailable": type(exc).__name__,
                                 })
                         if player_records:
@@ -1684,9 +1812,11 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
             # candidates: an older Out designation can exclude the QB from that
             # candidate list, which must not prevent newer starter news overriding it.
             for team_name, quarterbacks in roster_quarterbacks_by_team.items():
+                opponent_name = next((name for name in teams.values() if name != team_name), "")
                 for player_name in quarterbacks:
                     confirmation = _confirmed_starting_qb_news(
-                        player_name, news_articles_by_team.get(team_name, [])
+                        player_name, news_articles_by_team.get(team_name, []),
+                        opponent_name=opponent_name,
                     )
                     if not confirmation:
                         continue
@@ -1696,12 +1826,20 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         and str(item.get("player", "")).casefold() == player_name.casefold()
                     ]
                     if not matching_reports:
+                        if confirmation["published"] >= confirmed_starting_qb_dates.get(team_name, ""):
+                            confirmed_starting_qbs[team_name] = player_name
+                            confirmed_starting_qb_dates[team_name] = confirmation["published"]
+                        news_sections.append(
+                            f"CONFIRMED STARTING QB ROLE — {team_name}: {player_name} "
+                            f"named to start in dated team news ({confirmation['published']}): "
+                            f"{confirmation['headline']}."
+                        )
                         continue
-                    news_date = confirmation["published"][:10]
                     superseded_reports = [
                         item for item in matching_reports
-                        if str(item.get("report_date") or "")[:10]
-                        and news_date >= str(item.get("report_date") or "")[:10]
+                        if _is_newer_full_timestamp(
+                            confirmation["published"], str(item.get("report_date") or "")
+                        )
                     ]
                     if not superseded_reports:
                         continue
@@ -1712,7 +1850,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                     injury_statuses[:] = [
                         item for item in injury_statuses if id(item) not in superseded_ids
                     ]
-                    confirmed_starting_qbs[team_name] = player_name
+                    if confirmation["published"] >= confirmed_starting_qb_dates.get(team_name, ""):
+                        confirmed_starting_qbs[team_name] = player_name
+                        confirmed_starting_qb_dates[team_name] = confirmation["published"]
                     latest_report = max(
                         superseded_reports,
                         key=lambda item: str(item.get("report_date") or ""),
@@ -1794,6 +1934,14 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                         filtered_injury_sections.append(section)
                 injury_sections = filtered_injury_sections
 
+            for team_name, player_name in confirmed_starting_qbs.items():
+                news_sections.append(
+                    f"CURRENT STARTING QUARTERBACK — {team_name}: {player_name}. "
+                    "This is the latest dated starter confirmation found in the supplied team-news "
+                    "evidence. Do not describe the quarterback situation as unclear or identify an "
+                    "older backup as the starter."
+                )
+
             for team_id, team_name in teams.items():
                 endpoint_name = "statistics"
                 endpoint_url = (
@@ -1802,6 +1950,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                 )
                 try:
                     compact_team_data = _team_statistics(team_id)
+                    team_statistics[team_name] = compact_team_data
                     team_stat_sections.append(
                         f"ESPN CURRENT-SEASON TEAM STATISTICS — {team_name}: "
                         + json.dumps(
@@ -1816,7 +1965,47 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                     })
                 except Exception as exc:
                     sections.append(
-                        f"ESPN {endpoint_name} endpoint unavailable for {team_name}: {exc}"
+                        f"ESPN {endpoint_name} endpoint unavailable for {team_name}: {type(exc).__name__}"
+                    )
+
+                # Schedule and ATS evidence are independent feeds. A statistics
+                # endpoint failure must not suppress either of these requests.
+                schedule_url = (
+                    "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                    f"teams/{team_id}/schedule?season={season_year}&seasontype=2"
+                )
+                try:
+                    schedule = _team_schedule(team_id, season_year)
+                    team_recent_results[team_name] = _extract_recent_team_results(
+                        schedule, team_id, limit=5
+                    )
+                    sources.append({
+                        "title": f"ESPN recent game results — {team_name}",
+                        "url": schedule_url,
+                    })
+                except Exception as schedule_exc:
+                    team_recent_results[team_name] = []
+                    sections.append(
+                        f"ESPN recent schedule data unavailable for {team_name}: "
+                        f"{type(schedule_exc).__name__}"
+                    )
+
+                ats_url = (
+                    "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+                    f"seasons/{season_year}/types/2/teams/{team_id}/ats?limit=100"
+                )
+                try:
+                    ats_payload = _team_ats_record(team_id, season_year)
+                    team_ats_records[team_name] = _extract_ats_summaries(ats_payload)
+                    sources.append({
+                        "title": f"ESPN season ATS records — {team_name}",
+                        "url": ats_url,
+                    })
+                except Exception as ats_exc:
+                    team_ats_records[team_name] = []
+                    sections.append(
+                        f"ESPN season ATS data unavailable for {team_name}: "
+                        f"{type(ats_exc).__name__}"
                     )
             # Keep game-summary injuries as supplemental evidence even when
             # the Core API returns injuries for only one of the two teams.
@@ -1844,6 +2033,85 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
 
         except Exception as exc:
             sections.append(f"ESPN game-summary request failed: {exc}")
+            # Team statistics, recent results and ATS records are separate ESPN
+            # feeds. Salvage them from scoreboard team IDs when the event
+            # summary itself is unavailable.
+            for team_id, team_name in teams.items():
+                if team_name not in team_statistics:
+                    try:
+                        compact_team_data = _team_statistics(team_id)
+                        team_statistics[team_name] = compact_team_data
+                        team_stat_sections.append(
+                            f"ESPN CURRENT-SEASON TEAM STATISTICS — {team_name}: "
+                            + json.dumps(compact_team_data, ensure_ascii=False, separators=(",", ":"))
+                        )
+                        sources.append({
+                            "title": f"ESPN statistics — {team_name}",
+                            "url": (
+                                "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                                f"teams/{team_id}/statistics"
+                            ),
+                        })
+                    except Exception as stats_exc:
+                        sections.append(
+                            f"ESPN statistics unavailable for {team_name}: {type(stats_exc).__name__}"
+                        )
+                if team_name not in team_recent_results:
+                    try:
+                        schedule = _team_schedule(team_id, season_year)
+                        team_recent_results[team_name] = _extract_recent_team_results(
+                            schedule, team_id, limit=5
+                        )
+                        sources.append({
+                            "title": f"ESPN recent game results — {team_name}",
+                            "url": (
+                                "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
+                                f"teams/{team_id}/schedule?season={season_year}&seasontype=2"
+                            ),
+                        })
+                    except Exception as schedule_exc:
+                        team_recent_results[team_name] = []
+                        sections.append(
+                            f"ESPN recent schedule data unavailable for {team_name}: "
+                            f"{type(schedule_exc).__name__}"
+                        )
+                if team_name not in team_ats_records:
+                    try:
+                        ats_payload = _team_ats_record(team_id, season_year)
+                        team_ats_records[team_name] = _extract_ats_summaries(ats_payload)
+                        sources.append({
+                            "title": f"ESPN season ATS records — {team_name}",
+                            "url": (
+                                "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+                                f"seasons/{season_year}/types/2/teams/{team_id}/ats?limit=100"
+                            ),
+                        })
+                    except Exception as ats_exc:
+                        team_ats_records[team_name] = []
+                        sections.append(
+                            f"ESPN season ATS data unavailable for {team_name}: "
+                            f"{type(ats_exc).__name__}"
+                        )
+
+    # Independent reporting supplements structured ESPN data. Keep articles tied
+    # to the two teams and recent news; never use generic player/roster lists.
+    team_names_for_news = [
+        str(game.get("Away Team") or ""), str(game.get("Home Team") or "")
+    ]
+    independent_articles, independent_sources = _collect_independent_news(team_names_for_news)
+    if independent_articles:
+        news_sections.append(
+            "INDEPENDENT NFL NEWS AND MATCHUP REPORTING (Google News RSS; articles linked below):\n"
+            + "\n".join(
+                f"- {item['title']} | Published: {item['published']} | {item['summary']} | URL: {item['url']}"
+                for item in independent_articles
+            )
+        )
+        sources.extend(independent_sources)
+    else:
+        news_sections.append(
+            "Independent news search returned no recent matchup/team articles; do not invent news context."
+        )
 
     # Player usage is essential for prop/TD evaluation. Keep it ahead of injury
     # context so prompt trimming cannot silently remove one team's game logs.
@@ -1858,11 +2126,25 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
             seen.add(source["url"])
             unique.append(source)
 
+    sections.append(
+        "RESEARCH SOURCE INDEX (use only these supplied URLs; do not invent citations):\n"
+        + "\n".join(
+            f"- {source.get('title', 'ESPN source')}: {source.get('url', '')}"
+            for source in unique if source.get("url")
+        )
+    )
+
     return {
         "research_text": "\n\n".join(sections),
+        "news_evidence_text": "\n\n".join(news_sections),
         "sources": unique,
         "rosters": rosters,
         "injury_statuses": injury_statuses,
         "selected_player_candidates": selected_player_candidates,
+        "roster_quarterbacks_by_team": roster_quarterbacks_by_team,
+        "confirmed_starting_qbs": confirmed_starting_qbs,
+        "team_statistics": team_statistics,
+        "team_recent_results": team_recent_results,
+        "team_ats_records": team_ats_records,
         "verified_game_markets": verified_game_markets,
     }
