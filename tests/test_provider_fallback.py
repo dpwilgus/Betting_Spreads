@@ -50,28 +50,81 @@ class ProviderFallbackTests(unittest.TestCase):
             )._configured_providers()]
         self.assertEqual(configured, ["groq", "gemini", "nvidia"])
 
-    def test_ensemble_calls_every_configured_provider_after_success(self):
+    def test_default_uses_one_successful_provider_and_keeps_fallback_available(self):
         gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
         nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
         with patch(
             "ai_providers.ensure_configured",
             return_value=[(gemini, "key-one"), (nvidia, "key-two")],
         ), patch(
+            "ai_providers.generate_json",
+            return_value=({"summary": "Gemini"}, "gemini"),
+        ) as generate, patch.dict("os.environ", {}, clear=True):
+            results, failures, configured = generate_json_ensemble("system", "user")
+        self.assertEqual(configured, ["gemini", "nvidia"])
+        self.assertEqual(results, [({"summary": "Gemini"}, "gemini")])
+        self.assertEqual(failures, [])
+        generate.assert_called_once()
+        self.assertNotIn("provider_filter", generate.call_args.kwargs)
+
+    def test_blank_or_non_one_ensemble_setting_keeps_single_provider_default(self):
+        gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        for setting in ("", "true", "yes", "0", "false"):
+            with self.subTest(setting=setting), patch(
+                "ai_providers.ensure_configured",
+                return_value=[(gemini, "key-one"), (nvidia, "key-two")],
+            ), patch(
+                "ai_providers.generate_json",
+                return_value=({"summary": "Gemini"}, "gemini"),
+            ) as generate, patch.dict(
+                "os.environ", {"BETTING_AI_ENSEMBLE": setting}, clear=True
+            ):
+                results, failures, configured = generate_json_ensemble("system", "user")
+                self.assertEqual([name for _result, name in results], ["gemini"])
+                self.assertEqual(failures, [])
+                self.assertEqual(configured, ["gemini", "nvidia"])
+                generate.assert_called_once()
+
+    def test_provider_filter_failure_message_names_only_selected_provider(self):
+        groq = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        with patch(
+            "ai_providers.ensure_configured",
+            return_value=[(groq, "groq-key"), (nvidia, "nvidia-key")],
+        ), patch(
             "ai_providers._SKIP_PROVIDER_FOR_RUN", set()
         ), patch(
             "ai_providers._call_provider",
-            side_effect=[
-                {"candidates": [{"content": {"parts": [{"text": '{"summary":"Gemini"}'}]}}]},
-                {"choices": [{"message": {"content": '{"summary":"NVIDIA"}'}}]},
-            ],
-        ) as call:
-            results, failures, configured = generate_json_ensemble("system", "user")
+            side_effect=[RuntimeError("invalid JSON"), RuntimeError("invalid JSON")],
+        ), patch(
+            "ai_providers.time.sleep"
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "Provider 'groq' failed after retries"
+            ) as error:
+                generate_json("system", "user", provider_filter="groq")
+        self.assertNotIn("All configured AI providers failed", str(error.exception))
 
+    def test_opt_in_ensemble_queries_each_configured_provider(self):
+        gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        with patch(
+            "ai_providers.ensure_configured",
+            return_value=[(gemini, "key-one"), (nvidia, "key-two")],
+        ), patch(
+            "ai_providers.generate_json",
+            side_effect=[({"summary": "Gemini"}, "gemini"), ({"summary": "NVIDIA"}, "nvidia")],
+        ) as generate, patch.dict("os.environ", {"BETTING_AI_ENSEMBLE": "1"}):
+            results, failures, configured = generate_json_ensemble("system", "user")
         self.assertEqual(configured, ["gemini", "nvidia"])
         self.assertEqual([name for _result, name in results], ["gemini", "nvidia"])
-        self.assertEqual(len(results), 2)
         self.assertEqual(failures, [])
-        self.assertEqual(call.call_count, 2)
+        self.assertEqual(generate.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["provider_filter"] for call in generate.call_args_list],
+            ["gemini", "nvidia"],
+        )
 
     def test_provider_skip_list_resets_for_new_run(self):
         skipped = {"gemini", "groq"}
@@ -323,13 +376,14 @@ class ProviderFallbackTests(unittest.TestCase):
     def test_analysis_schema_validation(self):
         _validate_analysis(valid_analysis())
 
-    def test_analysis_allows_more_than_five_recommendations(self):
+    def test_analysis_rejects_more_than_five_recommendations(self):
         data = valid_analysis()
         data["picks"].extend(
             dict(data["picks"][0], rank=rank)
             for rank in range(6, 9)
         )
-        _validate_analysis(data)
+        with self.assertRaisesRegex(RuntimeError, "at most five"):
+            _validate_analysis(data)
 
     def test_analysis_allows_fewer_evidence_supported_recommendations(self):
         data = valid_analysis()
@@ -560,6 +614,53 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertEqual(result, research)
         self.assertFalse(truncated)
 
+    def test_provider_validator_rejects_unquoted_props_when_market_pool_supports_five(self):
+        analysis = valid_analysis()
+        quotes = []
+        for index, pick in enumerate(analysis["picks"]):
+            player = f"Player {index}"
+            pick["player_or_team"] = player
+            pick["bet_description"] = "Over 50.5 receiving yards"
+            pick["play_threshold"] = "Over 50.5"
+            quotes.append({
+                "player": player, "market_key": "player_reception_yds",
+                "market_type": "player", "side": "Over", "point": 50.5,
+                "line": "Over 50.5", "price": "-110", "sportsbook": "DraftKings",
+                "source_url": "https://the-odds-api.com/", "retrieved_at": "2026-11-29T12:00:00Z",
+            })
+        for index, scorer in enumerate(analysis["touchdown_scorers"]):
+            scorer["player"] = f"Scorer {index}"
+            quotes.append({
+                "player": scorer["player"], "market_key": "player_anytime_td",
+                "market_type": "player", "side": "Yes", "line": "Yes",
+                "price": "+250", "sportsbook": "DraftKings",
+                "source_url": "https://the-odds-api.com/", "retrieved_at": "2026-11-29T12:00:00Z",
+            })
+
+        captured = {}
+        game = {
+            "Away Team": "Team A", "Home Team": "Team B",
+            "Game Date (ET)": "Sunday", "Betting Line": "Team A +2.5",
+        }
+        research = {
+            "research_text": "Independent research without structured player logs.",
+            "sources": [],
+            "verified_player_prop_markets": quotes,
+            "verified_sportsbook_game_markets": [],
+        }
+
+        def fake_generate(_system, _user, validator=None, prompt_factory=None):
+            captured["validator"] = validator
+            return [(analysis, "gemini")], [], ["gemini"]
+
+        with patch("ai_analysis.generate_json_ensemble", side_effect=fake_generate):
+            analyze_game(game, research=research)
+
+        invalid = valid_analysis()
+        invalid["picks"][0]["player_or_team"] = "Unquoted Player"
+        with self.assertRaisesRegex(RuntimeError, "does not match an exact supplied sportsbook quote"):
+            captured["validator"](invalid)
+
     def test_analysis_prompt_uses_compact_contract_and_keeps_research(self):
         game = {
             "Away Team": "Los Angeles Chargers", "Home Team": "Baltimore Ravens",
@@ -583,20 +684,25 @@ class ProviderFallbackTests(unittest.TestCase):
         system_prompt, base_user_prompt = generate.call_args.args[:2]
         prompt_factory = generate.call_args.kwargs["prompt_factory"]
         system_prompt, user_prompt = prompt_factory("gemini")
-        self.assertIn("exactly five ranked bets", system_prompt)
-        self.assertIn("The primary objective is to identify the strongest VERIFIED PLAYER PROPS", user_prompt)
-        self.assertIn("Model-only leans remain separate", user_prompt)
+        self.assertIn("five ranked VERIFIED PLAYER PROPS when five exact", system_prompt)
+        self.assertIn("Return five ranked PLAYER PROPS when five exact", user_prompt)
+        self.assertIn("Every returned pick must match an exact supplied Odds API player", user_prompt)
+        self.assertIn("Do not produce any game-level recommendation", user_prompt)
+        self.assertNotIn("Model-only leans remain separate", user_prompt)
         self.assertIn("CURRENT INJURY EVIDENCE", user_prompt)
         self.assertIn("THE ODDS API VERIFIED PLAYER-PROP QUOTES", user_prompt)
         self.assertIn("Evaluate the full quoted candidate pool", user_prompt)
         self.assertIn("Analyze this upcoming NFL matchup", base_user_prompt)
+        self.assertIn("REQUIRED JSON OUTPUT SCHEMA", system_prompt)
+        self.assertIn('"estimated_hit_probability"', system_prompt)
+        self.assertIn('"estimated_td_probability"', system_prompt)
         self.assertIn("statistical_rationale", user_prompt)
         self.assertIn("touchdown_scorers", user_prompt)
-        self.assertIn("underdog_analysis", user_prompt)
-        self.assertIn('"underdog":"Los Angeles Chargers"', user_prompt)
-        self.assertIn('"spread":"+4.5"', user_prompt)
-        self.assertIn('"cover_probability":NUMBER', user_prompt)
-        self.assertIn("Never default to the favorite", user_prompt)
+        self.assertIn("Return three anytime-touchdown candidates when three verified", user_prompt)
+        self.assertNotIn("full-game game-level recommendation", user_prompt)
+        self.assertNotIn("Never recommend first-half, first-quarter", user_prompt)
+        self.assertNotIn("underdog_analysis", user_prompt)
+        self.assertNotIn("sneaky_props", user_prompt)
         self.assertIn("elite defensive absence", user_prompt)
         self.assertIn("summary <= 90 words", user_prompt)
         self.assertIn("statistical_rationale <= 24 words", user_prompt)
@@ -604,7 +710,7 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertIn("Questionable TD risk_factors must start 'Questionable:'", user_prompt)
         self.assertNotIn('"additionalProperties"', user_prompt)
         self.assertLess(len(system_prompt) + len(user_prompt), 15000)
-        self.assertEqual(result["ai_provider"], "ensemble: gemini")
+        self.assertEqual(result["ai_provider"], "gemini")
         self.assertEqual(result["sources"], research["sources"])
 
     def test_provider_usage_tracks_requests_and_reported_tokens(self):
@@ -715,9 +821,8 @@ class ProviderFallbackTests(unittest.TestCase):
         }]}
         gaps = _separate_unverified_player_props(data, {"verified_player_prop_markets":[]})
         self.assertEqual(data["picks"], [])
-        self.assertEqual(len(data["model_only_picks"]), 1)
-        self.assertIn("NOT VERIFIED", data["model_only_picks"][0]["market_line"])
-        self.assertTrue(any("exact player market" in gap for gap in gaps))
+        self.assertEqual(data["model_only_picks"], [])
+        self.assertTrue(any("no exact player" in gap for gap in gaps))
 
     def test_player_prop_with_independent_sportsbook_quote_remains_actionable(self):
         data = {"picks":[{

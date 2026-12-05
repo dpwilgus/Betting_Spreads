@@ -1,13 +1,18 @@
 import unittest
+import json
 
 from prop_averages import attach_per_game_averages
 
 from ai_analysis import (
     ANALYSIS_SCHEMA,
     _bounded_research_text,
+    _best_matching_quote,
+    _filter_partial_period_player_props,
+    _filter_player_props_by_usage,
     _apply_independent_injury_statuses,
     _deduplicate_correlated_game_picks,
     _separate_unverified_player_props,
+    _remove_unsupported_league_rank_claims,
     _underdog_format_instruction,
     _merge_provider_analyses,
     _validate_analysis,
@@ -26,6 +31,45 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertIn("ODDS QUOTES RETRIEVED", bounded)
         self.assertIn("DraftKings", bounded)
         self.assertFalse(truncated)
+
+    def test_truncated_prompt_retains_injury_subject_game_log_with_matching_source(self):
+        research = (
+            "RESEARCH SOURCE INDEX (use only these supplied URLs):\\n"
+            "- ESPN injury-subject game log — Injured Starter: https://example.com/log\\n\\n"
+            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Team A (injury subjects): "
+            + json.dumps([{"player": "Injured Starter", "position": "TE",
+                           "usage_and_recent_stats": {"games_available": 8}}])
+        )
+        bounded, truncated = _bounded_research_text(research, max_chars=1200)
+        self.assertIn("Injured Starter", bounded)
+        self.assertIn("games_available", bounded)
+        self.assertFalse(truncated)
+
+    def test_news_impact_requires_name_in_news_only_evidence(self):
+        from ai_analysis import _filter_injury_impacts
+
+        data = {"injury_impact": [{
+            "impact_type": "Role Change",
+            "injured_player": "Quarterback One",
+            "team": "Team A",
+            "availability": "Starter change",
+            "affected_player": "Receiver One",
+            "affected_team": "Team A",
+            "impact_direction": "Positive",
+            "statistical_effect": "More targets",
+            "prop_market": "Receiving yards",
+            "evidence": "A role change was reported",
+            "confidence": 7,
+            "conditions": "If confirmed",
+        }]}
+        gaps = _filter_injury_impacts(
+            data, [], {"Team A": ["Quarterback One", "Receiver One"]},
+            ("Team A", "Team B"),
+            player_usage={"receiverone": {"player": "Receiver One", "position": "WR"}},
+            news_evidence_text="ESPN recent team news: another player will start this week.",
+        )
+        self.assertEqual(data["injury_impact"], [])
+        self.assertTrue(any("no matching ESPN team-news evidence" in gap for gap in gaps))
 
     def test_prop_average_is_stat_specific_and_td_average_is_offensive_tds(self):
         usage = {
@@ -75,6 +119,75 @@ class AnalysisQualityTests(unittest.TestCase):
         }
 
 
+    def test_combined_rushing_receiving_yards_uses_both_stat_components(self):
+        data = {"picks": [{
+            "market_type": "Player Prop",
+            "player_or_team": "Player A",
+            "bet_description": "Over 89.5 rushing plus receiving yards",
+            "play_threshold": "Over 89.5",
+        }]}
+        usage = {"playera": {
+            "player": "Player A", "position": "RB", "games_available": 8,
+            "season": {"rushingYards": 560, "receivingYards": 240},
+            "recent": [
+                {"stats": {"rushingYards": 70, "receivingYards": 30}}
+                for _ in range(3)
+            ],
+        }}
+        gaps = _filter_player_props_by_usage(data, usage)
+        self.assertEqual(len(data["picks"]), 1)
+        self.assertEqual(gaps, [])
+
+    def test_period_specific_player_prop_cannot_match_full_game_quote(self):
+        pick = {
+            "market_type": "Player Prop",
+            "player_or_team": "Jahmyr Gibbs",
+            "bet_description": "Over 60.5 first-half receiving yards",
+            "play_threshold": "Over 60.5 receiving yards",
+            "market_line": "1H Over 60.5",
+        }
+        quote = {
+            "player": "Jahmyr Gibbs", "market_key": "player_reception_yds",
+            "side": "Over", "point": 60.5, "line": "Over 60.5",
+            "price": "-110", "sportsbook": "DraftKings",
+            "source_url": "https://the-odds-api.com/",
+            "retrieved_at": "2026-11-29T12:00:00Z",
+        }
+        self.assertIsNone(_best_matching_quote(pick, [quote]))
+        data = {"picks": [pick]}
+        gaps = _filter_partial_period_player_props(data)
+        self.assertEqual(data["picks"], [])
+        self.assertTrue(any("partial-period" in gap for gap in gaps))
+
+    def test_evidence_limited_analysis_can_be_validated_for_degraded_output(self):
+        pick = {
+            "rank": 1, "market_type": "Player Prop", "player_or_team": "Player A",
+            "bet_description": "Over 10.5 rushing yards", "market_line": "Not verified",
+            "play_threshold": "Over 10.5", "estimated_hit_probability": 55,
+            "confidence": 6, "statistical_rationale": "Recent usage supports the threshold.",
+            "risk_factors": "Limited sample.", "data_quality": "Moderate",
+        }
+        scorer = {
+            "rank": 1, "player": "Player A", "team": "Team A",
+            "availability": "Active", "availability_evidence": "No injury designation reported.",
+            "estimated_td_probability": 20, "confidence": 5,
+            "rationale": "Has a goal-line role.", "risk_factors": "Scoring variance.",
+        }
+        analysis = {
+            "summary": "Evidence is limited.", "game_script": "A close game is expected.",
+            "picks": [pick], "touchdown_scorers": [scorer],
+            "injury_impact": [], "data_gaps": [],
+        }
+        _validate_analysis(analysis, require_exact_counts=False)
+        self.assertEqual(len(analysis["picks"]), 1)
+        self.assertEqual(len(analysis["touchdown_scorers"]), 1)
+
+    def test_schema_allows_shorter_evidence_limited_arrays(self):
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["picks"]["minItems"], 0)
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["picks"]["maxItems"], 5)
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["touchdown_scorers"]["minItems"], 0)
+        self.assertEqual(ANALYSIS_SCHEMA["properties"]["touchdown_scorers"]["maxItems"], 3)
+
     def test_provider_specific_research_budget_is_respected(self):
         research = (
             "HEADER: current game\n\n"
@@ -121,6 +234,40 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertIn("FanDuel", merged["picks"][0]["market_line"])
         self.assertIn("-105", merged["picks"][0]["market_line"])
 
+    def test_anytime_touchdown_pick_is_not_duplicated_in_verified_player_props(self):
+        anytime = {
+            "market_type": "Player Prop", "player_or_team": "Jahmyr Gibbs",
+            "bet_description": "Anytime Touchdown", "market_line": "Anytime TD Yes (+250)",
+        }
+        regular = self._prop_pick("89.5")
+        data = {"picks": [anytime, regular], "sneaky_props": []}
+        research = {"verified_player_prop_markets": [self._gibbs_quote("89.5")]}
+        _separate_unverified_player_props(data, research)
+        self.assertEqual(len(data["picks"]), 1)
+        self.assertEqual(data["picks"][0]["bet_description"], "Over 89.5 rushing yards")
+
+    def test_unsupported_league_rank_claim_is_removed_but_supported_analysis_remains(self):
+        data = {
+            "summary": "The Buffalo Bills have the No. 1 pass defense. Their recent stretch has improved. 3 starters are injured.",
+            "game_script": "The matchup may favor a run-heavy approach.",
+            "picks": [{"statistical_rationale": "The Bills are the number one pass defense. Recent pressure rates matter."}],
+            "touchdown_scorers": [], "injury_impact": [],
+        }
+        research = "Buffalo Bills passing yards allowed per game: 220.9."
+        gaps = _remove_unsupported_league_rank_claims(data, research)
+        self.assertNotIn("No. 1 pass defense", data["summary"])
+        self.assertIn("recent stretch has improved", data["summary"])
+        self.assertIn("3 starters are injured", data["summary"])
+        self.assertNotIn("number one pass defense", data["picks"][0]["statistical_rationale"])
+        self.assertIn("Recent pressure rates matter", data["picks"][0]["statistical_rationale"])
+        self.assertTrue(gaps)
+
+    def test_explicitly_sourced_league_rank_claim_is_retained(self):
+        sentence = "The Buffalo Bills are ranked 14th in pass defense."
+        data = {"summary": sentence, "picks": [], "touchdown_scorers": [], "injury_impact": []}
+        self.assertEqual(_remove_unsupported_league_rank_claims(data, sentence), [])
+        self.assertEqual(data["summary"], sentence)
+
     def test_player_prop_quote_with_different_threshold_is_rejected_not_model_only(self):
         data = {"picks": [self._prop_pick("85.5")], "sneaky_props": []}
         research = {"verified_player_prop_markets": [self._gibbs_quote("89.5")]}
@@ -137,7 +284,7 @@ class AnalysisQualityTests(unittest.TestCase):
         ]}
         _separate_unverified_player_props(data, research)
         self.assertEqual(data["picks"], [])
-        self.assertEqual(len(data["model_only_picks"]), 1)
+        self.assertEqual(data["model_only_picks"], [])
 
         data = {"picks": [self._prop_pick("89.5")], "sneaky_props": []}
         research = {"verified_player_prop_markets": [
@@ -145,7 +292,7 @@ class AnalysisQualityTests(unittest.TestCase):
         ]}
         _separate_unverified_player_props(data, research)
         self.assertEqual(data["picks"], [])
-        self.assertEqual(len(data["model_only_picks"]), 1)
+        self.assertEqual(data["model_only_picks"], [])
 
     def test_exact_player_prop_quote_remains_verified(self):
         data = {"picks": [self._prop_pick("89.5")], "sneaky_props": []}
@@ -280,9 +427,7 @@ class AnalysisQualityTests(unittest.TestCase):
 
     def test_analysis_schema_does_not_require_underdog_section(self):
         self.assertNotIn("underdog_analysis", ANALYSIS_SCHEMA["required"])
-        self.assertEqual(
-            ANALYSIS_SCHEMA["properties"]["underdog_analysis"]["minItems"], 0
-        )
+        self.assertNotIn("underdog_analysis", ANALYSIS_SCHEMA["properties"])
 
     def test_underdog_format_instruction_handles_missing_spread(self):
         instruction = _underdog_format_instruction(None, None)
@@ -503,7 +648,7 @@ class AnalysisQualityTests(unittest.TestCase):
                 team_names=("New England Patriots", "Detroit Lions"),
             )
 
-    def test_validator_allows_more_than_five_total_picks(self):
+    def test_validator_rejects_more_than_five_total_picks(self):
         analysis = {
             "summary": "Test", "game_script": "Test",
             "touchdown_scorers": [], "injury_impact": [], "data_gaps": [],
@@ -514,9 +659,10 @@ class AnalysisQualityTests(unittest.TestCase):
                 "estimated_hit_probability": 55, "confidence": 6,
                 "statistical_rationale": "Recent usage supports the estimate",
                 "risk_factors": "Sample size", "data_quality": "Moderate",
-            } for rank in range(1, 8)],
+            } for rank in range(1, 7)],
         }
-        _validate_analysis(analysis)
+        with self.assertRaisesRegex(RuntimeError, "at most five"):
+            _validate_analysis(analysis)
 
     def test_independent_out_status_removes_player_prop_and_td_candidate(self):
         analysis = {
@@ -555,16 +701,21 @@ class AnalysisQualityTests(unittest.TestCase):
         research = [
             "INDEPENDENT LIVE NFL RESEARCH",
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — San Francisco 49ers (starter): "
-            + ("A" * 1000),
+            + '[{"player":"Starter A","stats":"' + ("A" * 1000) + '"}]',
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — San Francisco 49ers (backup): "
-            + ("B" * 1000),
+            + '[{"player":"Backup B","stats":"' + ("B" * 1000) + '"}]',
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — Dallas Cowboys (starter): "
-            + ("C" * 1000),
+            + '[{"player":"Starter C","stats":"' + ("C" * 1000) + '"}]',
             "ESPN CURRENT-SEASON PLAYER GAME LOGS — Dallas Cowboys (backup): "
-            + ("D" * 1000),
+            + '[{"player":"Backup D","stats":"' + ("D" * 1000) + '"}]',
+            "RESEARCH SOURCE INDEX:\n"
+            "- ESPN player game log — Starter A: https://example.com/a\n"
+            "- ESPN player game log — Backup B: https://example.com/b\n"
+            "- ESPN player game log — Starter C: https://example.com/c\n"
+            "- ESPN player game log — Backup D: https://example.com/d",
         ]
         prompt, truncated = _bounded_research_text(
-            "\n\n".join(research), max_chars=2300
+            "\n\n".join(research), max_chars=2700
         )
 
         self.assertTrue(truncated)
@@ -574,6 +725,8 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertIn("C" * 1000, prompt)
         self.assertNotIn("B" * 1000, prompt)
         self.assertNotIn("D" * 1000, prompt)
+        self.assertIn("ESPN player game log — Starter A", prompt)
+        self.assertIn("ESPN player game log — Starter C", prompt)
 
 
 if __name__ == "__main__":
