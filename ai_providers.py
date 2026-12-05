@@ -509,7 +509,7 @@ def generate_json_ensemble(
     # Free-tier default: use the first successful provider with automatic fallback.
     # Set BETTING_AI_ENSEMBLE=1 only to opt into multi-provider ensemble voting.
     ensemble_setting = os.environ.get("BETTING_AI_ENSEMBLE", "0").strip().lower()
-    ensemble_enabled = ensemble_setting not in {"0", "false", "no", "off"}
+    ensemble_enabled = ensemble_setting == "1"
     if not ensemble_enabled:
         result, provider_name = generate_json(
             system_prompt,
