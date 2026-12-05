@@ -67,6 +67,25 @@ class ProviderFallbackTests(unittest.TestCase):
         generate.assert_called_once()
         self.assertNotIn("provider_filter", generate.call_args.kwargs)
 
+    def test_blank_or_non_one_ensemble_setting_keeps_single_provider_default(self):
+        gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        for setting in ("", "true", "yes", "0", "false"):
+            with self.subTest(setting=setting), patch(
+                "ai_providers.ensure_configured",
+                return_value=[(gemini, "key-one"), (nvidia, "key-two")],
+            ), patch(
+                "ai_providers.generate_json",
+                return_value=({"summary": "Gemini"}, "gemini"),
+            ) as generate, patch.dict(
+                "os.environ", {"BETTING_AI_ENSEMBLE": setting}, clear=True
+            ):
+                results, failures, configured = generate_json_ensemble("system", "user")
+                self.assertEqual([name for _result, name in results], ["gemini"])
+                self.assertEqual(failures, [])
+                self.assertEqual(configured, ["gemini", "nvidia"])
+                generate.assert_called_once()
+
     def test_provider_filter_failure_message_names_only_selected_provider(self):
         groq = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
         nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
