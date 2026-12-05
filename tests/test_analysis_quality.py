@@ -248,7 +248,7 @@ class AnalysisQualityTests(unittest.TestCase):
 
     def test_unsupported_league_rank_claim_is_removed_but_supported_analysis_remains(self):
         data = {
-            "summary": "The Buffalo Bills have the No. 1 pass defense. Their recent stretch has improved.",
+            "summary": "The Buffalo Bills have the No. 1 pass defense. Their recent stretch has improved. 3 starters are injured.",
             "game_script": "The matchup may favor a run-heavy approach.",
             "picks": [{"statistical_rationale": "The Bills are the number one pass defense. Recent pressure rates matter."}],
             "touchdown_scorers": [], "injury_impact": [],
@@ -257,6 +257,7 @@ class AnalysisQualityTests(unittest.TestCase):
         gaps = _remove_unsupported_league_rank_claims(data, research)
         self.assertNotIn("No. 1 pass defense", data["summary"])
         self.assertIn("recent stretch has improved", data["summary"])
+        self.assertIn("3 starters are injured", data["summary"])
         self.assertNotIn("number one pass defense", data["picks"][0]["statistical_rationale"])
         self.assertIn("Recent pressure rates matter", data["picks"][0]["statistical_rationale"])
         self.assertTrue(gaps)
