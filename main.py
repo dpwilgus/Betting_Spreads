@@ -53,7 +53,10 @@ def scoreboard_url(week: int | None = None, season_year: int | None = None) -> s
     if week is None:
         return ESPN_URL
     year = season_year or datetime.now(ET).year
-    query = urlencode({"dates": year, "seasontype": 2, "week": week})
+    # ESPN's weekly scoreboard expects the season year in the "year" parameter.
+    # "dates" is a calendar-date filter (YYYYMMDD), so passing only a year can
+    # collapse the weekly response to a single event and silently omit games.
+    query = urlencode({"year": year, "seasontype": 2, "week": week})
     return f"{ESPN_URL}?{query}"
 
 
