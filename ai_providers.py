@@ -433,11 +433,6 @@ def generate_json(
                     delay = 1.0
                 # Groq's TPM response reports the exact refill time, but retrying
                 # at that exact boundary can race the rolling-window counter.
-                # Groq's reported refill estimate can still race its rolling
-                # 60-second TPM window. Wait an additional 10 seconds for explicit
-                # TPM errors; leave all other provider retry behavior unchanged.
-                if exc.code == 429 and "tokens per minute" in body.lower() and wait_match:
-                    delay += 10.0
                 # A TPM 429 is a rolling-window capacity failure, not a generic
                 # transient error. Retrying the same large prompt can immediately
                 # exceed the same window again; record it and fall through to the
