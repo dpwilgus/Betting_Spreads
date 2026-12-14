@@ -438,6 +438,13 @@ def generate_json(
                 # TPM errors; leave all other provider retry behavior unchanged.
                 if exc.code == 429 and "tokens per minute" in body.lower() and wait_match:
                     delay += 10.0
+                # A TPM 429 is a rolling-window capacity failure, not a generic
+                # transient error. Retrying the same large prompt can immediately
+                # exceed the same window again; record it and fall through to the
+                # next configured provider for this matchup instead.
+                if exc.code == 429 and "tokens per minute" in body.lower():
+                    failures.append(f"{provider.name}: HTTP {exc.code} {body}")
+                    break
                 quota_exhausted = exc.code == 429 and any(
                     marker in body.lower()
                     for marker in ("quota", "insufficient_quota", "resource_exhausted",
