@@ -157,6 +157,28 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertEqual(provider, "groq")
         self.assertEqual(call.call_count, 2)
 
+    def test_tpm_429_falls_back_without_repeating_same_prompt(self):
+        first = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
+        second = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        tpm_error = urllib.error.HTTPError(
+            "https://example.test", 429, "rate limit", {},
+            io.BytesIO(b"Rate limit reached on tokens per minute: Limit 8000")
+        )
+        with patch(
+            "ai_providers.ensure_configured",
+            return_value=[(first, "groq-key"), (second, "nvidia-key")],
+        ), patch(
+            "ai_providers._SKIP_PROVIDER_FOR_RUN", set()
+        ), patch(
+            "ai_providers._call_provider",
+            side_effect=[tpm_error, {"summary": "fallback succeeded"}],
+        ) as call, patch("ai_providers.time.sleep") as sleep:
+            result, provider = generate_json("system", "user")
+        self.assertEqual(result["summary"], "fallback succeeded")
+        self.assertEqual(provider, "nvidia")
+        self.assertEqual(call.call_count, 2)
+        sleep.assert_not_called()
+
     def test_retries_temporary_429_without_retry_after(self):
         first = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
 
