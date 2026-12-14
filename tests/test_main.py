@@ -183,7 +183,7 @@ class MatchupFilterTests(unittest.TestCase):
     def test_scoreboard_url_targets_requested_regular_season_week(self):
         self.assertEqual(
             scoreboard_url(11, 2026),
-            "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=2026&seasontype=2&week=11",
+            "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?year=2026&seasontype=2&week=11",
         )
         self.assertEqual(scoreboard_url(), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
 
