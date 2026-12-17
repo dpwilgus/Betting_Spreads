@@ -5,6 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 from openpyxl import Workbook
 
+from ai_analysis import _normalize_probability_percentage
+
 from main import (
     _cached_analysis_is_complete,
     _save_cached_analysis,
@@ -31,18 +33,18 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 22,
+            "analysis_version": 23,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_with_exact_free_tier_counts_is_complete(self):
         cached = {
-            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(5)],
+            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(3)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 22,
+            "analysis_version": 23,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",
@@ -55,7 +57,7 @@ class MatchupFilterTests(unittest.TestCase):
                        "market_source": "https://the-odds-api.com/"} for _ in range(5)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)",
                                    "market_source": "https://the-odds-api.com/"} for _ in range(3)],
-            "analysis_version": 22,
+            "analysis_version": 23,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "player_research_summary": [],
@@ -69,7 +71,7 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 22,
+            "analysis_version": 23,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",
@@ -80,7 +82,7 @@ class MatchupFilterTests(unittest.TestCase):
         cached = {
             "picks": [None] * 5,
             "touchdown_scorers": [None] * 3,
-            "analysis_version": 22,
+            "analysis_version": 23,
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
@@ -116,21 +118,33 @@ class MatchupFilterTests(unittest.TestCase):
         cached["ai_provider"] = ""
         self.assertFalse(_cached_analysis_is_complete(cached))
 
-    def test_cache_requires_five_picks_and_complete_quality_status(self):
+    def test_cache_requires_three_verified_picks_and_complete_quality_status(self):
+        pick = {
+            "market_type": "Player Prop", "market_line": "Over 50.5",
+            "market_source": "https://the-odds-api.com/",
+            "market_quote_verified": True,
+        }
         cached = {
-            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(4)],
+            "picks": [dict(pick) for _ in range(2)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 22,
+            "analysis_version": 23,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
-        cached["picks"].append({"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"})
+        cached["picks"].append(dict(pick))
+        self.assertTrue(_cached_analysis_is_complete(cached))
         cached["analysis_quality_status"] = "DEGRADED"
         self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_fractional_probabilities_are_converted_to_percentage_points(self):
+        self.assertEqual(_normalize_probability_percentage(0.6), 60.0)
+        self.assertEqual(_normalize_probability_percentage(0.125), 12.5)
+        self.assertEqual(_normalize_probability_percentage(62.4), 62.4)
+        self.assertEqual(_normalize_probability_percentage(0), 0.0)
 
     def test_sunday_only_filter_uses_eastern_kickoff_date(self):
         games = [
