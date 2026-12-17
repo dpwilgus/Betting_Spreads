@@ -501,6 +501,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
 def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = True) -> None:
     """Discover and attach available full-game and player markets before AI analysis."""
     research["odds_api_enabled"] = bool(use_odds_api)
+    run_usage_before = get_run_usage_stats()
     if not use_odds_api:
         research["verified_player_prop_markets"] = []
         research["verified_sportsbook_game_markets"] = []
@@ -608,7 +609,19 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
         f"player supplement: {pass2_status}; first-TD supplement: {td_status}; "
         f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
-    research["odds_api_usage"] = pass2_usage or pass1.get("usage", {}) or {}
+    run_usage_after = get_run_usage_stats()
+    research["odds_api_usage"] = {
+        "requests_used_this_matchup": max(
+            0, run_usage_after.get("requests", 0) - run_usage_before.get("requests", 0)
+        ),
+        "credits_used_this_matchup": max(
+            0, run_usage_after.get("credits_used", 0) - run_usage_before.get("credits_used", 0)
+        ),
+        "requests_remaining": run_usage_after.get("requests_remaining"),
+        "requests_used": run_usage_after.get("requests_used"),
+        "pass1_usage": pass1.get("usage", {}) or {},
+        "supplemental_usage": pass2_usage or {},
+    }
 
 
 def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10) -> list[dict]:
@@ -989,6 +1002,15 @@ def requested_week(arguments: list[str]) -> int | None:
     return week
 
 
+def estimate_odds_api_max_credits(games: list[dict]) -> int:
+    """Conservative upper bound: discovery plus every requested market, one US region."""
+    per_game = (
+        1 + len(GAME_MARKETS) + len(PASS1_MARKETS)
+        + len(SUPPLEMENTAL_PLAYER_MARKETS) + len(PASS2_TD_MARKETS)
+    )
+    return sum(1 for game in games if not game_is_no_longer_pregame(game)) * per_game
+
+
 def main() -> int:
     reset_odds_api_run_state()
     reset_provider_run_state()
@@ -1023,11 +1045,14 @@ def main() -> int:
             if use_odds_api and not reuse_cache else
             {"status": "disabled" if not use_odds_api else "not_checked"}
         )
+        estimated_odds_max = estimate_odds_api_max_credits(games) if use_odds_api else 0
         if use_odds_api and odds_preflight.get("status") == "live":
             remaining = odds_preflight.get("requests_remaining")
+            reserve = int(__import__('os').environ.get('ODDS_API_RESERVE_CREDITS', '25'))
             print(
                 f"Odds API credit monitor: {remaining if remaining is not None else 'unknown'} credits remaining; "
-                f"{int(__import__('os').environ.get('ODDS_API_RESERVE_CREDITS', '25'))} credits protected as reserve.",
+                f"conservative maximum for this slate: {estimated_odds_max}; "
+                f"{reserve} credits protected as reserve.",
                 flush=True,
             )
         elif use_odds_api and odds_preflight.get("status") == "stale_or_unavailable":
@@ -1170,6 +1195,7 @@ def main() -> int:
             "\n\nOdds API credit monitor:\n"
             f"Preflight status: {odds_preflight.get('status', 'not checked')}\n"
             f"Credits remaining (preflight): {odds_preflight.get('requests_remaining', 'unknown')}\n"
+            f"Conservative maximum estimate for selected slate: {estimated_odds_max}\n"
             f"API requests this run: {odds_usage.get('requests', 0)}\n"
             f"Credits charged this run (from x-requests-last): {odds_usage.get('credits_used', 0)}\n"
             f"Latest reported remaining: {odds_usage.get('requests_remaining', 'unknown')}\n"
