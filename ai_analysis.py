@@ -851,6 +851,19 @@ def _sanitize_underdog_analysis(
     return []
 
 
+def _normalize_probability_percentage(value: Any) -> float:
+    """Normalize model probabilities to percentage points (0-100).
+
+    Providers sometimes return probability fractions such as 0.60 for 60%.
+    The workbook displays percentage points, so convert fractional values
+    before validation, reconciliation, ranking, and export.
+    """
+    probability = float(value)
+    if 0 < probability <= 1:
+        probability *= 100
+    return round(probability, 1)
+
+
 def _validate_analysis(
     data: dict[str, Any],
     rosters: dict[str, list[str]] | None = None,
@@ -922,7 +935,10 @@ def _validate_analysis(
             )
             continue
         try:
-            td_probability = float(scorer.get("estimated_td_probability", -1))
+            td_probability = _normalize_probability_percentage(
+                scorer.get("estimated_td_probability", -1)
+            )
+            scorer["estimated_td_probability"] = td_probability
             td_confidence = int(scorer.get("confidence", 0))
         except (TypeError, ValueError):
             data.setdefault("data_gaps", []).append(
@@ -996,7 +1012,10 @@ def _validate_analysis(
             "underdog assessment, summary, and game script are all empty."
         )
     for item in picks:
-        probability = float(item.get("estimated_hit_probability", -1))
+        probability = _normalize_probability_percentage(
+            item.get("estimated_hit_probability", -1)
+        )
+        item["estimated_hit_probability"] = probability
         confidence = int(item.get("confidence", 0))
         if not 0 <= probability <= 100 or not 1 <= confidence <= 10:
             raise RuntimeError("AI returned an invalid pick probability or confidence.")
@@ -2144,7 +2163,7 @@ def _merge_provider_analyses(
         return merged[:limit]
 
     data = dict(primary_result)
-    # Preserve the gold-standard five-pick slate, with exact verified player props ranked first.
+    # Preserve all eligible candidates, with exact verified player props ranked first.
     # Keep alternatives from every provider until the independent injury and
     # usage filters have run. Capping here can strand the final list at four
     # when a top-ranked candidate is later ruled unavailable.
@@ -2245,9 +2264,10 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "independent research explicitly contains that exact ranking; matchup team stats and recent "
         "splits cannot establish a league-wide rank. Omit unsupported ranking claims. "
         "Return JSON only with summary, game_script, picks, touchdown_scorers, "
-        "injury_impact and data_gaps. Include all schema fields. "
+        "injury_impact and data_gaps. Include all schema fields. All probability values "
+        "must use percentage points from 0 to 100 (for example, 60 means 60%, not 0.60). "
         f"Only these teams: {team_names[0]} and {team_names[1]}. "
-        "Return five ranked PLAYER PROPS when five exact, defensible, eligible quotes are supported; "
+        "Target three ranked PLAYER PROPS when at least three exact, defensible, eligible quotes are supported; "
         "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. " 
         "Evaluate the full quoted candidate pool before ranking. "
         "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. "
@@ -2444,10 +2464,10 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         pick["rank"] = rank
     data["picks"] = picks
     verified_td_count = len(data.get("touchdown_scorers", []))
-    if len(picks) < 5 or verified_td_count < 3:
+    if len(picks) < 3 or verified_td_count < 3:
         data["analysis_quality_status"] = "DEGRADED"
         shortfall = (
-            f"QUALITY SHORTFALL: {len(picks)}/5 verified player props and "
+            f"QUALITY SHORTFALL: {len(picks)}/3 verified player props and "
             f"{verified_td_count}/3 verified anytime-TD props survived quote, availability and usage checks. "
             "No model-only or unverified recommendations were substituted."
         )
@@ -2460,7 +2480,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 22
+    data["analysis_version"] = 23
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
