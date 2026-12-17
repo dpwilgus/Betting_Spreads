@@ -474,7 +474,6 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
         (
             str(q.get("player") or "").casefold(),
             str(q.get("market_key") or ""),
-            str(q.get("side") or "").casefold(),
             str(q.get("point") or q.get("line") or ""),
         )
         for q in primary_player_quotes
