@@ -565,6 +565,13 @@ def fetch_event_quotes(
         _save_quota_state(discovery_headers)
         available = _available_market_keys(available_payload)
     except Exception as exc:
+        if _ODDS_API_QUOTA_EXHAUSTED_REASON:
+            return {
+                "quotes": [], "status": "quota_exhausted",
+                "event_id": event_id,
+                "message": _ODDS_API_QUOTA_EXHAUSTED_REASON,
+                "usage": {"requests_remaining": _known_remaining_credits()},
+            }
         # Preserve the original request path if market discovery is temporarily
         # unavailable, but make the fallback explicit in the returned status.
         available = set(markets)
