@@ -1,4 +1,6 @@
 import unittest
+import io
+import urllib.error
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -239,6 +241,37 @@ class OddsApiMarketTests(unittest.TestCase):
         self.assertIn("Over 205.5 -105@FanDuel", summary)
         self.assertIn("Under 205.5 -110@DraftKings", summary)
         self.assertEqual(summary.count("Justin Herbert | passing yards"), 1)
+
+    def test_out_of_usage_credits_short_circuits_remaining_matchups(self):
+        game = {
+            "event_id": "event-after-quota",
+            "Away Team": "Seattle Seahawks",
+            "Home Team": "Philadelphia Eagles",
+            "event_start_utc": "2026-12-19T22:00:00Z",
+        }
+        sportsbook_odds.reset_odds_api_run_state()
+        error_body = b'{"error_code":"OUT_OF_USAGE_CREDITS","message":"usage quota reached"}'
+        http_error = urllib.error.HTTPError(
+            "https://api.the-odds-api.com/v4/sports/americanfootball_nfl/events",
+            401, "Unauthorized", {}, io.BytesIO(error_body),
+        )
+        try:
+            with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+                 patch.object(sportsbook_odds.urllib.request, "urlopen", side_effect=http_error):
+                with self.assertRaisesRegex(RuntimeError, "OUT_OF_USAGE_CREDITS"):
+                    sportsbook_odds._request_json(
+                        "/sports/americanfootball_nfl/events", {"dateFormat": "iso"}
+                    )
+
+            with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+                 patch.object(sportsbook_odds, "_request_json") as request:
+                result = sportsbook_odds.fetch_event_quotes(game)
+
+            request.assert_not_called()
+            self.assertEqual(result["status"], "quota_exhausted")
+            self.assertIn("Remaining matchup requests are skipped", result["message"])
+        finally:
+            sportsbook_odds.reset_odds_api_run_state()
 
     def test_event_matching_uses_both_teams(self):
         game = {
