@@ -2301,6 +2301,12 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
 
     if research_only:
         user_prefix = user_prefix.replace(
+            "Target three ranked PLAYER PROPS when at least three exact, defensible, eligible quotes are supported; "
+            "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. ",
+            "Target up to three ranked PLAYER PROPS when the independent usage, role, matchup and availability evidence supports them; "
+            "return fewer when the evidence is insufficient and disclose the shortfall. "
+        )
+        user_prefix = user_prefix.replace(
             "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. ",
             "The Odds API is explicitly disabled. Recommend only research-supported player prop ideas using the supplied season/recent usage, role, matchup and availability evidence. "
             "Do not invent or imply a sportsbook, current line, price, or quote. Give a clearly labeled model threshold and explain that it is an unverified research suggestion. "
