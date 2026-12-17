@@ -94,10 +94,13 @@ class FreeTierScopeTests(unittest.TestCase):
             } for rank in range(1, 3)],
             "touchdown_scorers": [
                 {"rank": 1, "player": "Scorer 1", "team": "Team",
+                 "availability": "Active", "availability_evidence": "ESPN active roster",
                  "estimated_td_probability": 25, "confidence": 6},
                 {"rank": 2, "player": "Scorer 2", "team": "Team",
+                 "availability": "Active", "availability_evidence": "ESPN active roster",
                  "estimated_td_probability": 20, "confidence": 6},
                 {"rank": 3, "player": "Scorer 3", "team": "Team",
+                 "availability": "Active", "availability_evidence": "ESPN active roster",
                  "estimated_td_probability": 15, "confidence": 6},
             ],
             "injury_impact": [], "data_gaps": [],
