@@ -71,9 +71,8 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
             patch.object(ai_analysis, "_filter_game_level_picks", return_value=[]),
             patch.object(ai_analysis, "_filter_free_tier_game_picks", return_value=[]),
             patch.object(ai_analysis, "_remove_contradictory_period_game_picks", return_value=[]),
-            patch.object(ai_analysis, "attach_per_game_averages"),
         ]
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12]:
             result = ai_analysis.analyze_game(game, research)
 
         self.assertEqual(result["picks"], [])
@@ -83,6 +82,8 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         self.assertIn("NOT VERIFIED", result["research_based_picks"][0]["market_line"])
         self.assertFalse(result["research_based_picks"][0]["market_quote_verified"])
         self.assertNotIn("market_source", result["research_based_picks"][0])
+        self.assertEqual(result["research_based_picks"][0]["average_per_game"], "Not available")
+        self.assertEqual(result["research_based_touchdown_scorers"][0]["average_per_game"], "Not available")
         self.assertEqual(result["analysis_quality_status"], "RESEARCH_ONLY")
         self.assertIn("Odds API is explicitly disabled", captured["prompt"])
         self.assertIn("unverified research suggestion", captured["prompt"].lower())
