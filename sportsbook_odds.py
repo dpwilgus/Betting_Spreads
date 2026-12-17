@@ -53,7 +53,7 @@ PASS1_MARKETS = (
 PASS2_TD_MARKETS = ("player_1st_td",)
 
 # Additional full-game player markets fetched only when the primary feed does
-# not contain enough distinct verified selections for the five-pick requirement.
+# not contain enough distinct verified selections for the three-pick target.
 SUPPLEMENTAL_PLAYER_MARKETS = (
     "player_pass_interceptions",
     "player_rush_tds",
@@ -451,16 +451,16 @@ def fetch_event_quotes(
     """Discover listed markets first, then fetch only available quotes for one matchup."""
     if not get_api_key():
         return {"quotes": [], "status": "no_api_key", "usage": {}}
+    cache_key = _event_cache_key(str(game.get("event_id") or ""), markets)
+    cached = None if refresh else _load_fresh_cache(cache_key)
+    if cached:
+        return {**cached, "status": "cached"}
     if _ODDS_API_QUOTA_EXHAUSTED_REASON:
         return {
             "quotes": [], "status": "quota_exhausted",
             "message": _ODDS_API_QUOTA_EXHAUSTED_REASON,
             "usage": {"requests_remaining": _known_remaining_credits()},
         }
-    cache_key = _event_cache_key(str(game.get("event_id") or ""), markets)
-    cached = None if refresh else _load_fresh_cache(cache_key)
-    if cached:
-        return {**cached, "status": "cached"}
 
     events, event_headers = _request_json(
         f"/sports/{SPORT_KEY}/events",
