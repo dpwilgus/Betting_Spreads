@@ -617,6 +617,7 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
         f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
     run_usage_after = get_run_usage_stats()
+    fallback_usage = pass2_usage or pass1.get("usage", {}) or {}
     research["odds_api_usage"] = {
         "requests_used_this_matchup": max(
             0, run_usage_after.get("requests", 0) - run_usage_before.get("requests", 0)
@@ -624,8 +625,16 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
         "credits_used_this_matchup": max(
             0, run_usage_after.get("credits_used", 0) - run_usage_before.get("credits_used", 0)
         ),
-        "requests_remaining": run_usage_after.get("requests_remaining"),
-        "requests_used": run_usage_after.get("requests_used"),
+        "requests_remaining": (
+            run_usage_after.get("requests_remaining")
+            if run_usage_after.get("requests_remaining") is not None
+            else fallback_usage.get("requests_remaining")
+        ),
+        "requests_used": (
+            run_usage_after.get("requests_used")
+            if run_usage_after.get("requests_used") is not None
+            else fallback_usage.get("requests_used")
+        ),
         "pass1_usage": pass1.get("usage", {}) or {},
         "supplemental_usage": pass2_usage or {},
     }
