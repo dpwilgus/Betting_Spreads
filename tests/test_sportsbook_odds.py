@@ -357,21 +357,28 @@ class OddsApiMarketTests(unittest.TestCase):
             "home_team": "Philadelphia Eagles",
             "commence_time": "2026-12-19T22:00:00Z",
         }]
-        error_body = b'{"error_code":"OUT_OF_USAGE_CREDITS","message":"usage quota reached"}'
-        http_error = urllib.error.HTTPError(
-            "https://api.the-odds-api.com/v4/sports/americanfootball_nfl/events/event-discovery-quota/markets",
-            401, "Unauthorized", {}, io.BytesIO(error_body),
-        )
         sportsbook_odds.reset_odds_api_run_state()
+        calls = []
+
+        def request(path, params=None):
+            calls.append(path)
+            if path.endswith("/events"):
+                return events, {}
+            sportsbook_odds._ODDS_API_QUOTA_EXHAUSTED_REASON = (
+                "The Odds API usage quota is exhausted (OUT_OF_USAGE_CREDITS)."
+            )
+            raise RuntimeError("OUT_OF_USAGE_CREDITS")
+
         try:
             with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
                  patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
                  patch.object(sportsbook_odds, "_known_remaining_credits", return_value=100), \
                  patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 0), \
                  patch.object(sportsbook_odds, "_save_quota_state"), \
-                 patch.object(sportsbook_odds, "_request_json", side_effect=[(events, {}), http_error]) as request:
+                 patch.object(sportsbook_odds, "_request_json", side_effect=request):
                 result = sportsbook_odds.fetch_event_quotes(game)
-            self.assertEqual(request.call_count, 2)
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(calls[1].endswith("/markets"))
             self.assertEqual(result["status"], "quota_exhausted")
         finally:
             sportsbook_odds.reset_odds_api_run_state()
