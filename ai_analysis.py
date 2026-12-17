@@ -2475,7 +2475,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data["data_gaps"] = list(dict.fromkeys(data["data_gaps"]))[:4]
     else:
         data["analysis_quality_status"] = "COMPLETE"
-    if len(picks) >= 5 and verified_td_count >= 3:
+    if len(picks) >= 3 and verified_td_count >= 3:
         data["analysis_quality_status"] = "COMPLETE"
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
