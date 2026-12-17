@@ -7,8 +7,11 @@ from live_research import (
     _compact_summary,
     _compact_team_stats,
     _compact_tree,
+    _confirmed_starting_qb_news,
     _core_team_injuries,
     _extract_depth_chart_ids,
+    _extract_recent_team_results,
+    _extract_ats_summaries,
     _select_research_players,
     collect_game_research,
     reset_research_cache,
@@ -16,6 +19,124 @@ from live_research import (
 
 
 class LiveResearchTests(unittest.TestCase):
+
+    def test_dated_team_news_confirms_starting_qb_without_injury_report(self):
+        result = _confirmed_starting_qb_news("Tyler Shough", [{
+            "headline": "Saints name Tyler Shough to start Sunday",
+            "description": "The rookie is set to start against Cincinnati.",
+            "published": "2026-11-28T18:00:00Z",
+            "url": "https://www.espn.com/nfl/story/example",
+        }], opponent_name="Cincinnati Bengals")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["published"], "2026-11-28T18:00:00Z")
+
+    def test_starter_news_is_bound_to_named_quarterback_and_current_opponent(self):
+        article = {
+            "headline": "Mills will not be starting; Stroud will be starting",
+            "description": "Stroud will start against the Bengals this Sunday.",
+            "published": "2026-11-28T18:00:00Z",
+        }
+        self.assertIsNone(_confirmed_starting_qb_news(
+            "Davis Mills", [article], opponent_name="Cincinnati Bengals"
+        ))
+        self.assertIsNotNone(_confirmed_starting_qb_news(
+            "C.J. Stroud", [article], opponent_name="Cincinnati Bengals"
+        ))
+        prior_matchup = {
+            "headline": "Tyler Shough will start against the Cowboys",
+            "description": "The Saints face the Bengals this week.",
+            "published": "2026-11-28T18:00:00Z",
+        }
+        self.assertIsNone(_confirmed_starting_qb_news(
+            "Tyler Shough", [prior_matchup], opponent_name="Cincinnati Bengals"
+        ))
+
+    def test_injury_supersession_requires_newer_full_timestamps(self):
+        from live_research import _is_newer_full_timestamp
+
+        self.assertTrue(_is_newer_full_timestamp(
+            "2026-11-30T18:00:00Z", "2026-11-30T10:00:00Z"
+        ))
+        self.assertFalse(_is_newer_full_timestamp(
+            "2026-11-30T10:00:00Z", "2026-11-30T18:00:00Z"
+        ))
+        self.assertFalse(_is_newer_full_timestamp(
+            "2026-11-30T18:00:00Z", "2026-11-30"
+        ))
+
+    def test_starter_news_normalizes_vs_period_and_checks_later_player_clause(self):
+        article = {
+            "headline": "C.J. Stroud will start. Stroud will start vs. Cowboys",
+            "description": "Houston expects him to lead the offense.",
+            "published": "2026-11-30T18:00:00Z",
+        }
+        result = _confirmed_starting_qb_news(
+            "C.J. Stroud", [article], opponent_name="Dallas Cowboys"
+        )
+        self.assertIsNotNone(result)
+
+    def test_recent_team_results_accept_object_shaped_espn_scores(self):
+        payload = {"events": [{
+            "date": "2026-11-22T18:00Z",
+            "competitions": [{
+                "status": {"type": {"state": "post"}},
+                "competitors": [
+                    {"team": {"id": "18", "displayName": "Saints"},
+                     "score": {"value": "24", "displayValue": "24"}, "homeAway": "home"},
+                    {"team": {"id": "4", "displayName": "Falcons"},
+                     "score": {"value": "17", "displayValue": "17"}, "homeAway": "away"},
+                ],
+            }],
+        }]}
+        result = _extract_recent_team_results(payload, "18")
+        self.assertEqual(result[0]["team_score"], 24)
+        self.assertEqual(result[0]["opponent_score"], 17)
+
+    def test_research_returns_candidate_and_source_metadata_even_without_event_id(self):
+        result = collect_game_research({"Away Team": "Saints", "Home Team": "Bengals"})
+        self.assertIn("selected_player_candidates", result)
+        self.assertIn("team_statistics", result)
+        self.assertIn("roster_quarterbacks_by_team", result)
+        self.assertIn("confirmed_starting_qbs", result)
+        self.assertIn("RESEARCH SOURCE INDEX", result["research_text"])
+        self.assertIn("news_evidence_text", result)
+        self.assertNotIn("ESPN CURRENT-SEASON PLAYER GAME LOGS", result["news_evidence_text"])
+        self.assertTrue(any(source["url"].endswith("/scoreboard") for source in result["sources"]))
+
+    def test_recent_team_results_extract_completed_scores_only(self):
+        payload = {"events": [{
+            "date": "2026-11-22T18:00Z",
+            "competitions": [{
+                "status": {"type": {"state": "post"}},
+                "competitors": [
+                    {"team": {"id": "18", "displayName": "Saints"}, "score": "24", "homeAway": "home"},
+                    {"team": {"id": "4", "displayName": "Falcons"}, "score": "17", "homeAway": "away"},
+                ],
+            }],
+        }, {
+            "date": "2026-11-29T18:00Z",
+            "competitions": [{
+                "status": {"type": {"state": "pre"}},
+                "competitors": [
+                    {"team": {"id": "18", "displayName": "Saints"}, "score": "0"},
+                    {"team": {"id": "4", "displayName": "Falcons"}, "score": "0"},
+                ],
+            }],
+        }]}
+        result = _extract_recent_team_results(payload, "18")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["team_score"], 24)
+        self.assertEqual(result[0]["opponent_score"], 17)
+        self.assertEqual(result[0]["result"], "W")
+
+    def test_ats_summary_extractor_keeps_season_and_last_five_records(self):
+        payload = {"records": [
+            {"name": "Overall ATS", "summary": "7-4-0"},
+            {"name": "Last 5 ATS", "summary": "3-2-0"},
+        ]}
+        result = _extract_ats_summaries(payload)
+        self.assertEqual(result[0]["record"], "7-4-0")
+        self.assertEqual(result[1]["record"], "3-2-0")
 
     def test_depth_chart_string_positions_preserve_true_qb1_order(self):
         roster = [
@@ -557,15 +678,15 @@ class LiveResearchTests(unittest.TestCase):
             "live_research._core_team_injuries",
             side_effect=[
                 [{"player": "Veteran QB", "position": "QB", "status": "Out",
-                  "report_date": "2026-11-12", "comment": "Older status"}],
+                  "report_date": "2026-11-12T16:00:00Z", "comment": "Older status"}],
                 [],
             ],
         ), patch(
             "live_research._team_news",
             side_effect=[
                 {"articles": [{
-                    "headline": "Veteran QB to start Sunday",
-                    "description": "Coach confirms the veteran will start.",
+                    "headline": "Veteran QB will start against Home this Sunday",
+                    "description": "Coach confirms the veteran will start against Home.",
                     "published": "2026-11-13T16:00:00Z",
                     "url": "https://example.test/qb-news",
                 }]},
@@ -583,7 +704,7 @@ class LiveResearchTests(unittest.TestCase):
             item.get("player") == "Veteran QB" for item in result["injury_statuses"]
         ))
         self.assertIn("CONFIRMED STARTING QB ROLE", result["research_text"])
-        self.assertIn("Veteran QB to start Sunday", result["research_text"])
+        self.assertIn("Veteran QB will start against Home this Sunday", result["research_text"])
         self.assertNotIn("Older status", result["research_text"])
         self.assertIn("https://example.test/qb-news", [source["url"] for source in result["sources"]])
 
@@ -877,11 +998,16 @@ class LiveResearchTests(unittest.TestCase):
             "INDEPENDENT LIVE NFL RESEARCH",
             "ESPN MATCHUP, PLAYER, INJURY, MARKET AND RECENT-GAME DATA: "
             + json.dumps(summary),
-            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Away: " + ("A" * 350),
-            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Home: " + ("B" * 350),
+            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Away (selected): "
+            + '[{"player":"Away Player","stats":"' + ("A" * 350) + '"}]',
+            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Home (selected): "
+            + '[{"player":"Home Player","stats":"' + ("B" * 350) + '"}]',
             "ESPN CURRENT PLAYER INJURIES — Away: " + ("I" * 250),
             "ESPN RECENT TEAM NEWS — Home: " + ("N" * 250),
             "ESPN CURRENT-SEASON TEAM STATISTICS — Away: " + ("T" * 250),
+            "RESEARCH SOURCE INDEX:\\n"
+            "- ESPN player game log — Away Player: https://example.test/away-log\\n"
+            "- ESPN player game log — Home Player: https://example.test/home-log",
         ])
         with patch("ai_analysis.MAX_RESEARCH_PROMPT_CHARS", 2500):
             prompt, truncated = _bounded_research_text(research)
@@ -902,10 +1028,15 @@ class LiveResearchTests(unittest.TestCase):
             "INDEPENDENT LIVE NFL RESEARCH",
             "CURRENT ESPN ACTIVE TEAM ROSTER — Minnesota Vikings: " + ("R"*2500),
             "ESPN MATCHUP, PLAYER, INJURY, MARKET AND RECENT-GAME DATA: " + ("S"*2000),
-            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Minnesota Vikings: " + ("M"*5000),
-            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Green Bay Packers: " + ("G"*5000),
+            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Minnesota Vikings (selected): "
+            + '[{"player":"Vikings Player","stats":"' + ("M"*5000) + '"}]',
+            "ESPN CURRENT-SEASON PLAYER GAME LOGS — Green Bay Packers (selected): "
+            + '[{"player":"Packers Player","stats":"' + ("G"*5000) + '"}]',
             "ESPN CURRENT-SEASON TEAM STATISTICS — Minnesota Vikings: " + ("T"*1000),
             "ESPN CURRENT PLAYER INJURIES — Minnesota Vikings: " + ("I"*4000),
+            "RESEARCH SOURCE INDEX:\\n"
+            "- ESPN player game log — Vikings Player: https://example.test/vikings-log\\n"
+            "- ESPN player game log — Packers Player: https://example.test/packers-log",
         ])
         with patch("ai_analysis.MAX_RESEARCH_PROMPT_CHARS", 15000):
             prompt, truncated = _bounded_research_text(research)
@@ -1021,7 +1152,13 @@ class LiveResearchTests(unittest.TestCase):
             {"player":"T.J. Hockenson","team":"Minnesota Vikings","status":"Out"},
         ]
         rosters = {"Minnesota Vikings":["Jordan Addison","Gavin Bartholomew"]}
-        usage = {"gavinbartholomew":{"player":"Gavin Bartholomew","position":"TE"}}
+        usage = {
+            "gavinbartholomew":{"player":"Gavin Bartholomew","position":"TE"},
+            "tjhockenson":{
+                "player":"T.J. Hockenson","position":"TE",
+                "season":{"gamesPlayed":8,"receivingTargets":40},
+            },
+        }
         gaps = _filter_injury_impacts(
             data, statuses, rosters, ("Minnesota Vikings","Green Bay Packers"),
             player_usage=usage,
@@ -1029,6 +1166,33 @@ class LiveResearchTests(unittest.TestCase):
         self.assertEqual(len(data["injury_impact"]), 1)
         self.assertEqual(data["injury_impact"][0]["affected_player"], "Gavin Bartholomew")
         self.assertTrue(any("cannot be listed as their own beneficiary" in gap for gap in gaps))
+
+    def test_injury_impact_rejects_irrelevant_backup_as_injury_cause(self):
+        from ai_analysis import _filter_injury_impacts
+
+        data = {"injury_impact":[{
+            "injured_player":"Spencer Rattler","team":"New Orleans Saints",
+            "affected_player":"Tyler Shough","affected_team":"New Orleans Saints",
+            "impact_direction":"Positive","impact_type":"Injury",
+        }]}
+        statuses = [{
+            "player":"Spencer Rattler","team":"New Orleans Saints",
+            "status":"Out","position":"QB",
+        }]
+        rosters = {"New Orleans Saints":["Spencer Rattler","Tyler Shough"]}
+        usage = {
+            "tylershough":{
+                "player":"Tyler Shough","position":"QB",
+                "season":{"gamesPlayed":8,"passingAttempts":220},
+            }
+        }
+        gaps = _filter_injury_impacts(
+            data, statuses, rosters,
+            ("New Orleans Saints","Cincinnati Bengals"),
+            player_usage=usage,
+        )
+        self.assertEqual(data["injury_impact"], [])
+        self.assertTrue(any("starter-level workload" in gap for gap in gaps))
 
     def test_team_news_compaction_preserves_headline_date_and_source(self):
         from live_research import _team_news

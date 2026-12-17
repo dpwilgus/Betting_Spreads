@@ -25,6 +25,16 @@ BASE_URL = "https://api.the-odds-api.com/v4"
 SPORT_KEY = "americanfootball_nfl"
 GAME_MARKETS = ("h2h", "spreads", "totals")
 
+# An exhausted plan quota is terminal for the current slate run. Reset at
+# application-run start; never spend more requests retrying every matchup.
+_ODDS_API_QUOTA_EXHAUSTED_REASON: str | None = None
+
+
+def reset_odds_api_run_state() -> None:
+    """Clear per-run quota exhaustion state before a new slate is researched."""
+    global _ODDS_API_QUOTA_EXHAUSTED_REASON
+    _ODDS_API_QUOTA_EXHAUSTED_REASON = None
+
 # Pass 1: core player markets. Anytime TD is deliberately included.
 PASS1_MARKETS = (
     "player_pass_yds",
@@ -41,6 +51,20 @@ PASS1_MARKETS = (
 # Pass 2: only targeted, evidence-supported markets. Defensive player props
 # (sacks/tackles) are intentionally absent; those remain ESPN research inputs.
 PASS2_TD_MARKETS = ("player_1st_td",)
+
+# Additional full-game player markets fetched only when the primary feed does
+# not contain enough distinct verified selections for the three-pick target.
+SUPPLEMENTAL_PLAYER_MARKETS = (
+    "player_pass_interceptions",
+    "player_rush_tds",
+    "player_reception_tds",
+    "player_reception_longest",
+    "player_pass_longest_completion",
+    "player_rush_longest",
+    "player_pass_rush_yds",
+    "player_rush_reception_yds",
+    "player_pass_rush_reception_yds",
+)
 
 PASS2_MARKETS = (
     "player_pass_interceptions",
@@ -263,7 +287,13 @@ def _request_json(path: str, params: dict[str, str] | None = None) -> tuple[Any,
             headers = {k.lower(): v for k, v in response.headers.items()}
             return body, headers
     except urllib.error.HTTPError as exc:
+        global _ODDS_API_QUOTA_EXHAUSTED_REASON
         detail = exc.read().decode("utf-8", errors="replace")[:500]
+        if exc.code == 401 and "OUT_OF_USAGE_CREDITS" in detail:
+            _ODDS_API_QUOTA_EXHAUSTED_REASON = (
+                "The Odds API usage quota is exhausted (OUT_OF_USAGE_CREDITS). "
+                "Remaining matchup requests are skipped for this run."
+            )
         if exc.code == 429:
             raise RuntimeError(
                 "The Odds API quota/rate limit was reached (HTTP 429). No further odds requests were attempted."
@@ -425,6 +455,12 @@ def fetch_event_quotes(
     cached = None if refresh else _load_fresh_cache(cache_key)
     if cached:
         return {**cached, "status": "cached"}
+    if _ODDS_API_QUOTA_EXHAUSTED_REASON:
+        return {
+            "quotes": [], "status": "quota_exhausted",
+            "message": _ODDS_API_QUOTA_EXHAUSTED_REASON,
+            "usage": {"requests_remaining": _known_remaining_credits()},
+        }
 
     events, event_headers = _request_json(
         f"/sports/{SPORT_KEY}/events",
@@ -467,16 +503,9 @@ def fetch_event_quotes(
         }
 
     remaining = _known_remaining_credits()
-    # Keep a 25-credit monthly safety buffer; event-market discovery itself costs 1 credit.
-    if remaining is not None and remaining < len(requested) + 25:
-        return {
-            "quotes": [], "status": "quota_reserve_reached",
-            "message": f"Skipped odds refresh to preserve the 25-credit reserve ({remaining} credits reported remaining).",
-            "event_id": event_id, "available_markets": sorted(available),
-            "requested_markets": list(requested),
-            "usage": {"requests_remaining": remaining},
-            "market_discovery_error": discovery_error,
-        }
+    # Do not silently skip core player markets to preserve an arbitrary reserve.
+    # The API will report a genuine quota exhaustion; that status is surfaced to
+    # the caller so the slate can distinguish quota limits from missing markets.
 
     params = {
         "regions": "us",
