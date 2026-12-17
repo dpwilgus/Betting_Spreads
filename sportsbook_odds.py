@@ -28,12 +28,66 @@ GAME_MARKETS = ("h2h", "spreads", "totals")
 # An exhausted plan quota is terminal for the current slate run. Reset at
 # application-run start; never spend more requests retrying every matchup.
 _ODDS_API_QUOTA_EXHAUSTED_REASON: str | None = None
+_ODDS_API_RESERVE_CREDITS = max(0, int(os.environ.get("ODDS_API_RESERVE_CREDITS", "25")))
+_RUN_USAGE: dict[str, Any] = {
+    "requests": 0, "credits_used": 0, "requests_last": 0,
+    "requests_remaining": None, "requests_used": None,
+}
 
 
 def reset_odds_api_run_state() -> None:
-    """Clear per-run quota exhaustion state before a new slate is researched."""
+    """Clear per-run quota exhaustion and usage state before a new slate is researched."""
     global _ODDS_API_QUOTA_EXHAUSTED_REASON
     _ODDS_API_QUOTA_EXHAUSTED_REASON = None
+    _RUN_USAGE.update({
+        "requests": 0, "credits_used": 0, "requests_last": 0,
+        "requests_remaining": None, "requests_used": None,
+    })
+
+
+def get_run_usage_stats() -> dict[str, Any]:
+    """Return a copy of the API usage observed during this application run."""
+    return dict(_RUN_USAGE)
+
+
+def get_credit_status(refresh: bool = True) -> dict[str, Any]:
+    """Read live subscription quota headers using the free /sports endpoint."""
+    if not get_api_key():
+        return {"status": "no_api_key", "requests_remaining": None}
+    if refresh:
+        try:
+            _payload, headers = _request_json("/sports", {"all": "false"})
+            _save_quota_state(headers)
+            return {
+                "status": "live",
+                "requests_remaining": _as_int(headers.get("x-requests-remaining")),
+                "requests_used": _as_int(headers.get("x-requests-used")),
+                "requests_last": _as_int(headers.get("x-requests-last")),
+                "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        except Exception as exc:
+            cached = _load_quota_state()
+            return {
+                "status": "stale_or_unavailable",
+                "requests_remaining": cached.get("requests_remaining"),
+                "requests_used": cached.get("requests_used"),
+                "checked_at": cached.get("updated_at"),
+                "message": str(exc),
+            }
+    cached = _load_quota_state()
+    return {
+        "status": "cached" if cached else "unavailable",
+        "requests_remaining": cached.get("requests_remaining"),
+        "requests_used": cached.get("requests_used"),
+        "checked_at": cached.get("updated_at"),
+    }
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 # Pass 1: core player markets. Anytime TD is deliberately included.
 PASS1_MARKETS = (
@@ -237,28 +291,37 @@ def _quota_state_path() -> Path:
     return _cache_dir() / "quota_state.json"
 
 
-def _known_remaining_credits() -> int | None:
+def _load_quota_state(max_age_hours: int | None = None) -> dict[str, Any]:
     try:
         state = json.loads(_quota_state_path().read_text(encoding="utf-8"))
         updated = datetime.fromisoformat(state.get("updated_at", ""))
-        if datetime.now(timezone.utc) - updated > timedelta(hours=24):
-            return None
-        value = state.get("requests_remaining")
-        return int(value) if value not in (None, "") else None
+        if max_age_hours is not None and datetime.now(timezone.utc) - updated > timedelta(hours=max_age_hours):
+            return {}
+        return state if isinstance(state, dict) else {}
     except (OSError, ValueError, TypeError):
-        return None
+        return {}
+
+
+def _known_remaining_credits() -> int | None:
+    state = _load_quota_state(max_age_hours=1)
+    return _as_int(state.get("requests_remaining"))
 
 
 def _save_quota_state(headers: dict[str, str]) -> None:
     remaining = headers.get("x-requests-remaining")
-    if remaining in (None, ""):
+    used = headers.get("x-requests-used")
+    last = headers.get("x-requests-last")
+    if remaining in (None, "") and used in (None, "") and last in (None, ""):
         return
     path = _quota_state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({
-        "requests_remaining": remaining,
+    state = {
+        "requests_remaining": _as_int(remaining),
+        "requests_used": _as_int(used),
+        "requests_last": _as_int(last),
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    }, indent=2), encoding="utf-8")
+    }
+    path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
 def _cache_path(key: str) -> Path:
@@ -285,6 +348,12 @@ def _request_json(path: str, params: dict[str, str] | None = None) -> tuple[Any,
         with urllib.request.urlopen(request, timeout=30, context=context) as response:
             body = json.loads(response.read().decode("utf-8"))
             headers = {k.lower(): v for k, v in response.headers.items()}
+            _RUN_USAGE["requests"] += 1
+            last_cost = _as_int(headers.get("x-requests-last")) or 0
+            _RUN_USAGE["requests_last"] = last_cost
+            _RUN_USAGE["credits_used"] += last_cost
+            _RUN_USAGE["requests_remaining"] = _as_int(headers.get("x-requests-remaining"))
+            _RUN_USAGE["requests_used"] = _as_int(headers.get("x-requests-used"))
             return body, headers
     except urllib.error.HTTPError as exc:
         global _ODDS_API_QUOTA_EXHAUSTED_REASON
@@ -460,6 +529,17 @@ def fetch_event_quotes(
             "quotes": [], "status": "quota_exhausted",
             "message": _ODDS_API_QUOTA_EXHAUSTED_REASON,
             "usage": {"requests_remaining": _known_remaining_credits()},
+        }
+    remaining_before_request = _known_remaining_credits()
+    if remaining_before_request is not None and remaining_before_request <= _ODDS_API_RESERVE_CREDITS:
+        return {
+            "quotes": [], "status": "reserve_protected",
+            "message": (
+                f"Odds API request skipped to preserve the configured "
+                f"{_ODDS_API_RESERVE_CREDITS}-credit reserve; last known balance "
+                f"was {remaining_before_request} credits."
+            ),
+            "usage": {"requests_remaining": remaining_before_request},
         }
 
     events, event_headers = _request_json(
