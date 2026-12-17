@@ -215,6 +215,28 @@ class MatchupFilterTests(unittest.TestCase):
             attach_sportsbook_quotes({"Away Team": "Bills", "Home Team": "Patriots"}, research)
         self.assertEqual(research["odds_api_usage"]["requests_remaining"], 90)
 
+    def test_supplemental_markets_trigger_when_only_two_unique_markets_exist(self):
+        research = {"research_text": "Current matchup research", "sources": []}
+        quotes = []
+        for market_key in ("player_pass_yds", "player_rush_yds"):
+            for side in ("Over", "Under"):
+                quotes.append({
+                    "market_type": "player", "market_key": market_key,
+                    "player": "Starting Quarterback", "side": side, "point": 250,
+                })
+        pass1 = {
+            "status": "fetched", "quotes": quotes, "usage": {},
+            "available_markets": [], "requested_markets": [],
+        }
+        supplement = {"status": "fetched", "quotes": [], "usage": {}}
+        with patch("main.fetch_event_quotes", side_effect=[pass1, supplement]) as fetch, \
+             patch("main.research_supports_first_td", return_value=False):
+            attach_sportsbook_quotes(
+                {"Away Team": "Away", "Home Team": "Home"}, research
+            )
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(len(research["verified_player_prop_markets"]), 4)
+
     def test_matchup_sheet_omits_paid_only_sections_and_shows_compacted_status(self):
         workbook = Workbook()
         workbook.remove(workbook.active)
