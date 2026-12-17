@@ -2312,6 +2312,12 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             "Do not invent or imply a sportsbook, current line, price, or quote. Give a clearly labeled model threshold and explain that it is an unverified research suggestion. "
         )
         user_prefix = user_prefix.replace(
+            "Do not return game-level bets, "
+            "moneylines, spreads, totals, model-only leans, or unverified props in this section. ",
+            "Do not return game-level bets, moneylines, spreads, totals, or team-total picks in this section. "
+            "For every research-only player prop, put 'Not verified — no sportsbook odds requested' in market_line. "
+        )
+        user_prefix = user_prefix.replace(
             "Return three anytime-touchdown candidates when three verified and eligible scorers are supported; "
             "if fewer qualify, return only those supported and disclose the shortfall. Select only players whose exact names "
             "also appear in a supplied verified player_anytime_td YES quote. Do not use a TD probability "
