@@ -25,6 +25,16 @@ BASE_URL = "https://api.the-odds-api.com/v4"
 SPORT_KEY = "americanfootball_nfl"
 GAME_MARKETS = ("h2h", "spreads", "totals")
 
+# An exhausted plan quota is terminal for the current slate run. Reset at
+# application-run start; never spend more requests retrying every matchup.
+_ODDS_API_QUOTA_EXHAUSTED_REASON: str | None = None
+
+
+def reset_odds_api_run_state() -> None:
+    """Clear per-run quota exhaustion state before a new slate is researched."""
+    global _ODDS_API_QUOTA_EXHAUSTED_REASON
+    _ODDS_API_QUOTA_EXHAUSTED_REASON = None
+
 # Pass 1: core player markets. Anytime TD is deliberately included.
 PASS1_MARKETS = (
     "player_pass_yds",
@@ -277,7 +287,13 @@ def _request_json(path: str, params: dict[str, str] | None = None) -> tuple[Any,
             headers = {k.lower(): v for k, v in response.headers.items()}
             return body, headers
     except urllib.error.HTTPError as exc:
+        global _ODDS_API_QUOTA_EXHAUSTED_REASON
         detail = exc.read().decode("utf-8", errors="replace")[:500]
+        if exc.code == 401 and "OUT_OF_USAGE_CREDITS" in detail:
+            _ODDS_API_QUOTA_EXHAUSTED_REASON = (
+                "The Odds API usage quota is exhausted (OUT_OF_USAGE_CREDITS). "
+                "Remaining matchup requests are skipped for this run."
+            )
         if exc.code == 429:
             raise RuntimeError(
                 "The Odds API quota/rate limit was reached (HTTP 429). No further odds requests were attempted."
@@ -435,6 +451,12 @@ def fetch_event_quotes(
     """Discover listed markets first, then fetch only available quotes for one matchup."""
     if not get_api_key():
         return {"quotes": [], "status": "no_api_key", "usage": {}}
+    if _ODDS_API_QUOTA_EXHAUSTED_REASON:
+        return {
+            "quotes": [], "status": "quota_exhausted",
+            "message": _ODDS_API_QUOTA_EXHAUSTED_REASON,
+            "usage": {"requests_remaining": _known_remaining_credits()},
+        }
     cache_key = _event_cache_key(str(game.get("event_id") or ""), markets)
     cached = None if refresh else _load_fresh_cache(cache_key)
     if cached:
