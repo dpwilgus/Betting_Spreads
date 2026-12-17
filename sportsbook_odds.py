@@ -531,13 +531,13 @@ def fetch_event_quotes(
             "usage": {"requests_remaining": _known_remaining_credits()},
         }
     remaining_before_request = _known_remaining_credits()
-    if remaining_before_request is not None and remaining_before_request <= _ODDS_API_RESERVE_CREDITS:
+    if remaining_before_request is not None and remaining_before_request <= _ODDS_API_RESERVE_CREDITS + 1:
         return {
             "quotes": [], "status": "reserve_protected",
             "message": (
                 f"Odds API request skipped to preserve the configured "
-                f"{_ODDS_API_RESERVE_CREDITS}-credit reserve; last known balance "
-                f"was {remaining_before_request} credits."
+                f"{_ODDS_API_RESERVE_CREDITS}-credit reserve, including the one-credit "
+                f"market-discovery request; last known balance was {remaining_before_request} credits."
             ),
             "usage": {"requests_remaining": remaining_before_request},
         }
@@ -583,9 +583,23 @@ def fetch_event_quotes(
         }
 
     remaining = _known_remaining_credits()
-    # Do not silently skip core player markets to preserve an arbitrary reserve.
-    # The API will report a genuine quota exhaustion; that status is surfaced to
-    # the caller so the slate can distinguish quota limits from missing markets.
+    estimated_odds_cost = len(requested)  # one US region; unique returned markets cost one credit each
+    if (
+        remaining is not None
+        and remaining - estimated_odds_cost < _ODDS_API_RESERVE_CREDITS
+    ):
+        return {
+            "quotes": [], "status": "reserve_protected",
+            "event_id": event_id, "available_markets": sorted(available),
+            "requested_markets": list(requested),
+            "message": (
+                f"Odds request skipped: up to {estimated_odds_cost} credits would breach "
+                f"the {_ODDS_API_RESERVE_CREDITS}-credit reserve. "
+                f"{remaining} credits remain after market discovery."
+            ),
+            "usage": {"requests_remaining": remaining},
+            "market_discovery_error": discovery_error,
+        }
 
     params = {
         "regions": "us",
