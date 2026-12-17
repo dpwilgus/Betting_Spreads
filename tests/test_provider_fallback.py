@@ -704,8 +704,8 @@ class ProviderFallbackTests(unittest.TestCase):
         system_prompt, base_user_prompt = generate.call_args.args[:2]
         prompt_factory = generate.call_args.kwargs["prompt_factory"]
         system_prompt, user_prompt = prompt_factory("gemini")
-        self.assertIn("five ranked VERIFIED PLAYER PROPS when five exact", system_prompt)
-        self.assertIn("Return five ranked PLAYER PROPS when five exact", user_prompt)
+        self.assertIn("Target three ranked VERIFIED PLAYER PROPS when at least three exact", system_prompt)
+        self.assertIn("Target three ranked PLAYER PROPS when at least three exact", user_prompt)
         self.assertIn("Every returned pick must match an exact supplied Odds API player", user_prompt)
         self.assertIn("Do not produce any game-level recommendation", user_prompt)
         self.assertNotIn("Model-only leans remain separate", user_prompt)
