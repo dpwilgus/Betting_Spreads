@@ -2242,6 +2242,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     )
     matchup = f"{game['Away Team']} at {game['Home Team']}"
     team_names = (str(game["Away Team"]), str(game["Home Team"]))
+    research_only = research.get("odds_api_enabled") is False
     original_research = research.get("research_text", "No independent research was available.")
     # Compute and feed the same per-game averages that will be displayed in the
     # workbook, so they are part of prop selection rather than post-hoc decoration.
@@ -2297,6 +2298,27 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "risk_factors <= 14 words; return no more than five material injury/news impacts; "
         "data_gaps <= 4 short items. No commentary outside JSON.\n"
     )
+
+    if research_only:
+        user_prefix = user_prefix.replace(
+            "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. ",
+            "The Odds API is explicitly disabled. Recommend only research-supported player prop ideas using the supplied season/recent usage, role, matchup and availability evidence. "
+            "Do not invent or imply a sportsbook, current line, price, or quote. Give a clearly labeled model threshold and explain that it is an unverified research suggestion. "
+        )
+        user_prefix = user_prefix.replace(
+            "Return three anytime-touchdown candidates when three verified and eligible scorers are supported; "
+            "if fewer qualify, return only those supported and disclose the shortfall. Select only players whose exact names "
+            "also appear in a supplied verified player_anytime_td YES quote. Do not use a TD probability "
+            "as a substitute for a sportsbook market. Never invent statistics, lines, prices or sources. ",
+            "Return up to three research-based anytime-touchdown candidates when current-season role, usage and scoring evidence support them. "
+            "Do not require a sportsbook quote because odds retrieval was disabled. Clearly identify each as unverified; never invent a sportsbook, line or price. "
+            "Never invent statistics or sources. "
+        )
+        user_prefix = user_prefix.replace(
+            "If no quoted prop has a defensible edge, say so explicitly; never invent or approximate "
+            "a sportsbook line. ",
+            "If the supplied research does not support a defensible prop threshold, omit it rather than inventing one. "
+        )
 
     prompt_metadata: dict[str, tuple[bool, bool, int]] = {}
 
@@ -2427,7 +2449,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     )
     period_prop_gaps = _filter_partial_period_player_props(data)
     prop_gaps = _filter_player_props_by_usage(data, player_usage)
-    td_market_gaps = _verify_touchdown_scorers(data, research)
+    td_market_gaps = [] if research_only else _verify_touchdown_scorers(data, research)
     td_gaps = _filter_td_scorers_by_usage(data, player_usage)
     # Include independent RSS items as well as ESPN/Schefter headlines when
     # verifying a news-driven role change; the impact still must name a player
@@ -2439,7 +2461,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data, research.get("injury_statuses", []), research.get("rosters"),
         team_names, player_usage=player_usage, news_evidence_text=news_evidence_text
     )
-    market_gaps = _separate_unverified_player_props(data, research)
+    market_gaps = (
+        [] if research_only else _separate_unverified_player_props(data, research)
+    )
     game_market_gaps = _filter_partial_period_game_picks(data)
     game_market_gaps.extend(_filter_game_level_picks(data, game, research, team_names))
     game_market_gaps.extend(_filter_free_tier_game_picks(data))
@@ -2451,20 +2475,53 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     if quality_gaps:
         existing_gaps = data.setdefault("data_gaps", [])
         existing_gaps.extend(quality_gaps[:max(0, 4 - len(existing_gaps))])
-    picks = [
-        pick for pick in data.get("picks", [])
-        if isinstance(pick, dict)
-        and pick.get("market_type") == "Player Prop"
-        and bool(pick.get("market_source"))
-        and bool(pick.get("market_line"))
-        and pick.get("market_quote_verified") is True
-        and "NOT VERIFIED" not in str(pick.get("market_line") or "")
-    ][:5]
-    for rank, pick in enumerate(picks, 1):
-        pick["rank"] = rank
-    data["picks"] = picks
-    verified_td_count = len(data.get("touchdown_scorers", []))
-    if len(picks) < 3 or verified_td_count < 3:
+    if research_only:
+        research_picks = [
+            pick for pick in data.get("picks", [])
+            if isinstance(pick, dict)
+            and pick.get("market_type") == "Player Prop"
+            and _expected_market_key(str(pick.get("bet_description") or "")) not in {
+                None, "player_anytime_td", "player_1st_td"
+            }
+            and pick.get("play_threshold")
+        ][:5]
+        for rank, pick in enumerate(research_picks, 1):
+            pick["rank"] = rank
+            pick["market_line"] = "NOT VERIFIED — research-only suggestion; no sportsbook line requested"
+            pick.pop("market_source", None)
+            pick.pop("market_retrieved_at", None)
+            pick["market_quote_verified"] = False
+        research_scorers = data.get("touchdown_scorers", [])[:3]
+        for rank, scorer in enumerate(research_scorers, 1):
+            scorer["rank"] = rank
+            scorer["market_line"] = "NOT VERIFIED — no sportsbook quote requested"
+            scorer.pop("market_source", None)
+            scorer.pop("market_retrieved_at", None)
+        data["research_based_picks"] = research_picks
+        data["research_based_touchdown_scorers"] = research_scorers
+        data["picks"] = []
+        data["touchdown_scorers"] = []
+        data["analysis_quality_status"] = "RESEARCH_ONLY"
+        data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []) + [
+            "RESEARCH-ONLY MODE: sportsbook odds were not requested. All player props and TD candidates are unverified research ideas; confirm a live line and price before considering any wager."
+        ], 4)
+        picks = []
+        verified_td_count = 0
+    else:
+        picks = [
+            pick for pick in data.get("picks", [])
+            if isinstance(pick, dict)
+            and pick.get("market_type") == "Player Prop"
+            and bool(pick.get("market_source"))
+            and bool(pick.get("market_line"))
+            and pick.get("market_quote_verified") is True
+            and "NOT VERIFIED" not in str(pick.get("market_line") or "")
+        ][:5]
+        for rank, pick in enumerate(picks, 1):
+            pick["rank"] = rank
+        data["picks"] = picks
+        verified_td_count = len(data.get("touchdown_scorers", []))
+    if not research_only and (len(picks) < 3 or verified_td_count < 3):
         data["analysis_quality_status"] = "DEGRADED"
         shortfall = (
             f"QUALITY SHORTFALL: {len(picks)}/3 verified player props and "
@@ -2473,14 +2530,14 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         )
         data.setdefault("data_gaps", []).insert(0, shortfall)
         data["data_gaps"] = list(dict.fromkeys(data["data_gaps"]))[:4]
-    else:
+    elif not research_only:
         data["analysis_quality_status"] = "COMPLETE"
-    if len(picks) >= 3 and verified_td_count >= 3:
+    if not research_only and len(picks) >= 3 and verified_td_count >= 3:
         data["analysis_quality_status"] = "COMPLETE"
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 23
+    data["analysis_version"] = 24
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
@@ -2495,7 +2552,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     data["ai_providers_configured"] = configured_provider_names
     data["ai_provider_failures"] = provider_failures
     data["ai_provider_consensus"] = len(used_provider_names)
-    data["research_mode"] = "independent_espn_plus_ai"
+    data["research_mode"] = (
+        "research_only_no_sportsbook_odds" if research_only else "independent_espn_plus_ai"
+    )
     data["research_truncated_for_prompt"] = research_truncated
     data["research_compacted_for_prompt"] = research_compacted
     data["research_prompt_characters"] = prompt_research_characters
