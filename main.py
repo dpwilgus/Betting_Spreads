@@ -200,8 +200,15 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         odds_status = analysis.get("odds_api_status", "not recorded")
         odds_usage = analysis.get("odds_api_usage", {})
         odds_remaining = odds_usage.get("requests_remaining") if isinstance(odds_usage, dict) else None
+        odds_matchup_cost = (
+            odds_usage.get("credits_used_this_matchup")
+            if isinstance(odds_usage, dict) else None
+        )
         odds_label = f"Odds API: {odds_status}" + (
             f" ({odds_remaining} credits remaining)" if odds_remaining is not None else ""
+        ) + (
+            f" | matchup cost: {odds_matchup_cost} credits"
+            if odds_matchup_cost is not None else ""
         )
         quality_status = analysis.get("analysis_quality_status", "UNKNOWN")
         quality_label = (
