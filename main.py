@@ -28,6 +28,7 @@ from ai_providers import ensure_configured, get_provider_usage_stats, reset_prov
 from sportsbook_odds import (
     fetch_event_quotes, PASS1_MARKETS, PASS2_TD_MARKETS, SUPPLEMENTAL_PLAYER_MARKETS, GAME_MARKETS,
     summarize_quotes, ensure_api_key_configured, research_supports_first_td,
+    reset_odds_api_run_state,
 )
 from game_selector import select_games_gui
 
@@ -204,7 +205,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         )
         quality_status = analysis.get("analysis_quality_status", "UNKNOWN")
         quality_label = (
-            "QUALITY DEGRADED — fewer than five verified player props or three verified TD props; review data gaps below"
+            "QUALITY DEGRADED — fewer than three verified player props or three verified TD props; review data gaps below"
             if quality_status == "DEGRADED" else f"Quality: {quality_status}"
         )
         sheet["A3"] = (
@@ -480,7 +481,7 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
     }
     supplemental_errors = []
     td_status = "not_needed"
-    if len(primary_selection_keys) < 5:
+    if len(primary_selection_keys) < 3:
         try:
             supplemental = fetch_event_quotes(game, SUPPLEMENTAL_PLAYER_MARKETS)
             quotes.extend(supplemental.get("quotes", []))
@@ -534,7 +535,8 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
         f"available event markets={', '.join(available) if available else 'none reported'}; "
         f"requested markets={', '.join(requested) if requested else 'none'}; "
         f"player quotes={len(player_quotes)}; game quotes={len(game_quotes)}; "
-        f"discovery error={pass1.get('market_discovery_error') or 'none'}."
+        f"discovery error={pass1.get('market_discovery_error') or 'none'}; "
+        f"API message={pass1.get('message') or 'none'}."
     )
     research["research_text"] += "\n\n" + market_diagnostic
     research["research_text"] += "\n\n" + summarize_quotes(
@@ -548,7 +550,8 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
     research["odds_api_status"] = (
         f"Discovery: {len(available)} listed markets; "
         f"player quotes: {len(player_quotes)}; game quotes: {len(game_quotes)}; "
-        f"Pass 1: {pass1.get('status', 'unknown')}; "
+        f"Pass 1: {pass1.get('status', 'unknown')} "
+        f"({pass1.get('message') or 'no additional status message'}); "
         f"player supplement: {pass2_status}; first-TD supplement: {td_status}; "
         f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
@@ -790,13 +793,13 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 22:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 23:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
     structurally_complete = (
         isinstance(picks, list)
-        and len(picks) == 5
+        and len(picks) >= 3
         and all(
             isinstance(item, dict)
             and item.get("market_type") == "Player Prop"
@@ -934,6 +937,7 @@ def requested_week(arguments: list[str]) -> int | None:
 
 
 def main() -> int:
+    reset_odds_api_run_state()
     reset_provider_run_state()
     reset_research_cache()
     log_path = application_directory() / "Betting_Spreads.log"
