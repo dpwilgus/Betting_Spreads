@@ -338,7 +338,7 @@ class OddsApiMarketTests(unittest.TestCase):
              patch.object(sportsbook_odds, "_request_json", return_value=([], headers)) as request, \
              patch.object(sportsbook_odds, "_save_quota_state") as save:
             result = sportsbook_odds.get_credit_status(refresh=True)
-        request.assert_called_once_with("/sports")
+        request.assert_called_once_with("/sports/")
         save.assert_called_once_with(headers)
         self.assertEqual(result["status"], "live")
         self.assertEqual(result["requests_remaining"], 375)
