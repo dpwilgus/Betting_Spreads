@@ -256,7 +256,7 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertNotIn("groq", skipped)
         self.assertEqual(call.call_count, 2)
 
-    def test_groq_tpm_retry_adds_rolling_window_refill_margin(self):
+    def test_groq_tpm_error_falls_through_without_retrying_same_request(self):
         first = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
         rate_error = urllib.error.HTTPError(
             "https://example.test", 429, "rate limit", {},
@@ -272,14 +272,12 @@ class ProviderFallbackTests(unittest.TestCase):
         ), patch(
             "ai_providers.time.sleep"
         ) as sleep, patch(
-            "ai_providers._call_provider",
-            side_effect=[rate_error, {"summary": "recovered"}],
+            "ai_providers._call_provider", side_effect=rate_error
         ) as call:
-            result, provider = generate_json("system", "user")
-        self.assertEqual(result["summary"], "recovered")
-        self.assertEqual(provider, "groq")
-        sleep.assert_called_once_with(14.3125)
-        self.assertEqual(call.call_count, 2)
+            with self.assertRaisesRegex(RuntimeError, "All configured AI providers failed"):
+                generate_json("system", "user")
+        sleep.assert_not_called()
+        self.assertEqual(call.call_count, 1)
 
     def test_temporary_tpm_failure_does_not_disable_provider_for_next_game(self):
         first = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
@@ -296,7 +294,7 @@ class ProviderFallbackTests(unittest.TestCase):
             "ai_providers.time.sleep"
         ), patch(
             "ai_providers._call_provider",
-            side_effect=[rate_error, rate_error, rate_error, {"summary": "next game"}],
+            side_effect=[rate_error, {"summary": "next game"}],
         ) as call:
             with self.assertRaises(RuntimeError):
                 generate_json("system", "first game")
@@ -304,7 +302,7 @@ class ProviderFallbackTests(unittest.TestCase):
             result, provider = generate_json("system", "second game")
         self.assertEqual(result["summary"], "next game")
         self.assertEqual(provider, "groq")
-        self.assertEqual(call.call_count, 4)
+        self.assertEqual(call.call_count, 2)
 
     def test_groq_tpm_preflight_skips_oversized_request_and_uses_fallback(self):
         groq = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
