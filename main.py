@@ -846,7 +846,7 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 23:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 24:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
@@ -1056,7 +1056,7 @@ def main() -> int:
                     elif refresh_incomplete:
                         cache_path = _analysis_cache_path(game)
                         cached = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else None
-                        is_complete = _cached_analysis_is_complete(cached)
+                        is_complete = use_odds_api and _cached_analysis_is_complete(cached)
                         if is_complete:
                             analysis = _load_cached_analysis(game)
                         else:
