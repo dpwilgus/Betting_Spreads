@@ -214,6 +214,42 @@ class OddsApiMarketTests(unittest.TestCase):
             1,
         )
 
+    def test_reserve_check_after_market_discovery_avoids_odds_request(self):
+        game = {
+            "event_id": "event-after-discovery-reserve",
+            "Away Team": "Seattle Seahawks",
+            "Home Team": "Philadelphia Eagles",
+            "event_start_utc": "2026-12-19T22:00:00Z",
+        }
+        events = [{
+            "id": "event-after-discovery-reserve",
+            "away_team": "Seattle Seahawks",
+            "home_team": "Philadelphia Eagles",
+            "commence_time": "2026-12-19T22:00:00Z",
+        }]
+        discovery = {"bookmakers": [{
+            "key": "draftkings",
+            "markets": [{"key": "h2h"}, {"key": "player_pass_yds"}],
+        }]}
+        responses = [
+            (events, {}),
+            (discovery, {
+                "x-requests-remaining": "16",
+                "x-requests-used": "84",
+                "x-requests-last": "1",
+            }),
+        ]
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", side_effect=[30, 16]), \
+             patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 15), \
+             patch.object(sportsbook_odds, "_save_quota_state"), \
+             patch.object(sportsbook_odds, "_request_json", side_effect=responses) as request:
+            result = sportsbook_odds.fetch_event_quotes(game, ("h2h", "player_pass_yds"))
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(result["status"], "reserve_protected")
+        self.assertEqual(result["usage"]["requests_remaining"], 16)
+
     def test_quote_summary_combines_sides_and_uses_best_book_price(self):
         quotes = [
             {
