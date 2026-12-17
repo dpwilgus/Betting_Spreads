@@ -998,12 +998,14 @@ def main() -> int:
         reuse_cache = "--reuse-cache" in sys.argv[1:]
         refresh_incomplete = "--refresh-incomplete" in sys.argv[1:]
         selected_week = requested_week(sys.argv[1:])
+        if reuse_cache and "--no-odds-api" in sys.argv[1:]:
+            raise ValueError("--reuse-cache cannot be combined with --no-odds-api; run fresh research to generate unverified suggestions.")
         data = fetch_scoreboard(week=selected_week)
         games, season, week = extract_games(data)
         games = filter_sunday_games(games, "--sunday-only" in sys.argv[1:])
         games = filter_requested_matchup(games, sys.argv[1:])
         command_args = sys.argv[1:]
-        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui')):
+        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api')):
             games = select_games_gui(games)
         use_odds_api = "--no-odds-api" not in command_args
         if not reuse_cache:
