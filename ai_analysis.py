@@ -2331,6 +2331,11 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             "a sportsbook line. ",
             "If the supplied research does not support a defensible prop threshold, omit it rather than inventing one. "
         )
+        user_prefix += (
+            "RESEARCH-ONLY OVERRIDE: These instructions supersede any general verified-sportsbook-only "
+            "guidance in the analyst reference materials for this run. Output research suggestions, "
+            "not claims about available sportsbook markets. "
+        )
 
     prompt_metadata: dict[str, tuple[bool, bool, int]] = {}
 
