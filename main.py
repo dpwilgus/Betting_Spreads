@@ -28,7 +28,7 @@ from ai_providers import ensure_configured, get_provider_usage_stats, reset_prov
 from sportsbook_odds import (
     fetch_event_quotes, PASS1_MARKETS, PASS2_TD_MARKETS, SUPPLEMENTAL_PLAYER_MARKETS, GAME_MARKETS,
     summarize_quotes, ensure_api_key_configured, research_supports_first_td,
-    reset_odds_api_run_state,
+    reset_odds_api_run_state, get_credit_status, get_run_usage_stats,
 )
 from game_selector import select_games_gui
 
@@ -200,8 +200,15 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         odds_status = analysis.get("odds_api_status", "not recorded")
         odds_usage = analysis.get("odds_api_usage", {})
         odds_remaining = odds_usage.get("requests_remaining") if isinstance(odds_usage, dict) else None
+        odds_matchup_cost = (
+            odds_usage.get("credits_used_this_matchup")
+            if isinstance(odds_usage, dict) else None
+        )
         odds_label = f"Odds API: {odds_status}" + (
             f" ({odds_remaining} credits remaining)" if odds_remaining is not None else ""
+        ) + (
+            f" | matchup cost: {odds_matchup_cost} credits"
+            if odds_matchup_cost is not None else ""
         )
         quality_status = analysis.get("analysis_quality_status", "UNKNOWN")
         quality_label = (
@@ -250,12 +257,13 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ]
 
-    def write_pick_section(start_row, title, items, empty_message):
+    def write_pick_section(start_row, title, items, empty_message, section_headers=None):
+        section_headers = section_headers or headers
         sheet.cell(start_row, 1, title)
         sheet.cell(start_row, 1).font = white_bold
         sheet.cell(start_row, 1).fill = navy
         sheet.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=11)
-        for col, value in enumerate(headers, 1):
+        for col, value in enumerate(section_headers, 1):
             _style_header(sheet.cell(start_row + 1, col, value))
         if not items:
             sheet.merge_cells(start_row=start_row + 2, start_column=1, end_row=start_row + 2, end_column=11)
@@ -285,8 +293,17 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         12, "VERIFIED PLAYER PROPS (SPORTSBOOK LINE REQUIRED)", player_props,
         "No verified sportsbook player-prop lines were available for this matchup."
     )
+    research_pick_headers = list(headers)
+    research_pick_headers[4] = "Sportsbook Line"
+    research_pick_row = write_pick_section(
+        next_pick_row + 1,
+        "RESEARCH-BASED PLAYER PROP SUGGESTIONS — NOT SPORTSBOOK VERIFIED",
+        analysis.get("research_based_picks", []),
+        "No research-based player prop suggestions met the evidence threshold.",
+        section_headers=research_pick_headers,
+    )
     stats = analysis.get("statistical_game_analysis", {})
-    stats_start = next_pick_row + 1
+    stats_start = research_pick_row + 1
     sheet.cell(stats_start, 1, "STATISTICAL GAME-LEVEL ANALYSIS — NO AI PICKS")
     sheet.cell(stats_start, 1).font = white_bold
     sheet.cell(stats_start, 1).fill = navy
@@ -382,7 +399,37 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 cell.fill = light
         sheet.row_dimensions[row_num].height = 65
 
-    injury_start = td_start + max(len(scorers), 1) + 4
+    research_scorers = analysis.get("research_based_touchdown_scorers", [])
+    research_td_start = td_start + max(len(scorers), 1) + 4
+    sheet.cell(research_td_start, 1, "RESEARCH-BASED TOUCHDOWN CANDIDATES — NOT SPORTSBOOK VERIFIED")
+    sheet.cell(research_td_start, 1).font = white_bold
+    sheet.cell(research_td_start, 1).fill = navy
+    sheet.merge_cells(start_row=research_td_start, start_column=1, end_row=research_td_start, end_column=11)
+    research_td_headers = list(td_headers)
+    research_td_headers[5] = "Sportsbook Line"
+    for col, value in enumerate(research_td_headers, 1):
+        _style_header(sheet.cell(research_td_start + 1, col, value))
+    if not research_scorers:
+        sheet.merge_cells(start_row=research_td_start + 2, start_column=1, end_row=research_td_start + 2, end_column=11)
+        sheet.cell(research_td_start + 2, 1, "No research-based touchdown candidates met the evidence threshold.")
+    for row_num, scorer in enumerate(research_scorers, research_td_start + 2):
+        values = [
+            scorer.get("rank", row_num - research_td_start - 1), scorer.get("player", ""),
+            scorer.get("team", ""), scorer.get("availability", "Not confirmed"),
+            scorer.get("availability_evidence", "No current evidence supplied"),
+            "NOT VERIFIED — no sportsbook quote requested",
+            scorer.get("average_per_game", "Not available"),
+            f"{scorer.get('estimated_td_probability', 0):.1f}%",
+            scorer.get("confidence", ""), scorer.get("rationale", ""),
+            scorer.get("risk_factors", ""),
+        ]
+        for col, value in enumerate(values, 1):
+            cell = sheet.cell(row=row_num, column=col, value=value)
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            cell.border = Border(bottom=thin_gray)
+        sheet.row_dimensions[row_num].height = 65
+
+    injury_start = research_td_start + max(len(research_scorers), 1) + 4
     impacts = analysis.get("injury_impact", [])
     sheet.cell(injury_start, 1, "INJURY / NEWS IMPACT ANALYSIS")
     sheet.cell(injury_start, 1).font = white_bold
@@ -458,8 +505,23 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     sheet.freeze_panes = "A14"
 
 
-def attach_sportsbook_quotes(game: dict, research: dict) -> None:
+def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = True) -> None:
     """Discover and attach available full-game and player markets before AI analysis."""
+    research["odds_api_enabled"] = bool(use_odds_api)
+    run_usage_before = get_run_usage_stats()
+    if not use_odds_api:
+        research["verified_player_prop_markets"] = []
+        research["verified_sportsbook_game_markets"] = []
+        research["odds_api_status"] = "disabled_by_user"
+        research["odds_api_usage"] = {}
+        research["research_text"] += (
+            "\n\nODDS API MODE: DISABLED BY USER. No sportsbook odds were requested. "
+            "You may offer research-based player prop and anytime-TD suggestions using "
+            "the supplied player logs, usage, matchup and availability evidence only. "
+            "Do not invent a sportsbook, market quote, price or current betting line. "
+            "Clearly mark all suggestions as unverified research ideas."
+        )
+        return
     requested_markets = tuple(dict.fromkeys((*GAME_MARKETS, *PASS1_MARKETS)))
     pass1 = fetch_event_quotes(game, requested_markets)
     quotes = list(pass1.get("quotes", []))
@@ -554,7 +616,31 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
         f"player supplement: {pass2_status}; first-TD supplement: {td_status}; "
         f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
-    research["odds_api_usage"] = pass2_usage or pass1.get("usage", {}) or {}
+    run_usage_after = get_run_usage_stats()
+    fallback_usage = pass2_usage or pass1.get("usage", {}) or {}
+    observed_requests = (
+        run_usage_after.get("requests", 0) > run_usage_before.get("requests", 0)
+    )
+    research["odds_api_usage"] = {
+        "requests_used_this_matchup": max(
+            0, run_usage_after.get("requests", 0) - run_usage_before.get("requests", 0)
+        ),
+        "credits_used_this_matchup": max(
+            0, run_usage_after.get("credits_used", 0) - run_usage_before.get("credits_used", 0)
+        ),
+        "requests_remaining": (
+            run_usage_after.get("requests_remaining")
+            if observed_requests and run_usage_after.get("requests_remaining") is not None
+            else fallback_usage.get("requests_remaining")
+        ),
+        "requests_used": (
+            run_usage_after.get("requests_used")
+            if observed_requests and run_usage_after.get("requests_used") is not None
+            else fallback_usage.get("requests_used")
+        ),
+        "pass1_usage": pass1.get("usage", {}) or {},
+        "supplemental_usage": pass2_usage or {},
+    }
 
 
 def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10) -> list[dict]:
@@ -792,7 +878,7 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 23:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 24:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
@@ -935,6 +1021,15 @@ def requested_week(arguments: list[str]) -> int | None:
     return week
 
 
+def estimate_odds_api_max_credits(games: list[dict]) -> int:
+    """Conservative upper bound: discovery plus every requested market, one US region."""
+    per_game = (
+        1 + len(GAME_MARKETS) + len(PASS1_MARKETS)
+        + len(SUPPLEMENTAL_PLAYER_MARKETS) + len(PASS2_TD_MARKETS)
+    )
+    return sum(1 for game in games if not game_is_no_longer_pregame(game)) * per_game
+
+
 def main() -> int:
     reset_odds_api_run_state()
     reset_provider_run_state()
@@ -944,20 +1039,43 @@ def main() -> int:
         reuse_cache = "--reuse-cache" in sys.argv[1:]
         refresh_incomplete = "--refresh-incomplete" in sys.argv[1:]
         selected_week = requested_week(sys.argv[1:])
+        if reuse_cache and "--no-odds-api" in sys.argv[1:]:
+            raise ValueError("--reuse-cache cannot be combined with --no-odds-api; run fresh research to generate unverified suggestions.")
         data = fetch_scoreboard(week=selected_week)
         games, season, week = extract_games(data)
         games = filter_sunday_games(games, "--sunday-only" in sys.argv[1:])
         games = filter_requested_matchup(games, sys.argv[1:])
         command_args = sys.argv[1:]
-        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui')):
+        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api')):
             games = select_games_gui(games)
+        use_odds_api = "--no-odds-api" not in command_args
         if not reuse_cache:
             ensure_configured()
             cli_mode = any(
                 flag in command_args
-                for flag in ("--matchup", "--week", "--sunday-only", "--refresh-incomplete", "--no-gui")
+                for flag in ("--matchup", "--week", "--sunday-only", "--refresh-incomplete", "--no-gui", "--no-odds-api")
             )
-            ensure_api_key_configured(use_gui=not cli_mode)
+            if use_odds_api:
+                ensure_api_key_configured(use_gui=not cli_mode)
+            else:
+                print("The Odds API disabled by --no-odds-api; research-only prop suggestions will be used.", flush=True)
+        odds_preflight = (
+            get_credit_status(refresh=True)
+            if use_odds_api and not reuse_cache else
+            {"status": "disabled" if not use_odds_api else "not_checked"}
+        )
+        estimated_odds_max = estimate_odds_api_max_credits(games) if use_odds_api else 0
+        if use_odds_api and odds_preflight.get("status") == "live":
+            remaining = odds_preflight.get("requests_remaining")
+            reserve = int(__import__('os').environ.get('ODDS_API_RESERVE_CREDITS', '25'))
+            print(
+                f"Odds API credit monitor: {remaining if remaining is not None else 'unknown'} credits remaining; "
+                f"conservative maximum for this slate: {estimated_odds_max}; "
+                f"{reserve} credits protected as reserve.",
+                flush=True,
+            )
+        elif use_odds_api and odds_preflight.get("status") == "stale_or_unavailable":
+            print("Odds API credit monitor could not refresh live balance: " + str(odds_preflight.get("message", "unknown")), flush=True)
         analyses = []
         failures = []
         progress_window = ProgressWindow(len(games))
@@ -984,13 +1102,13 @@ def main() -> int:
                     elif refresh_incomplete:
                         cache_path = _analysis_cache_path(game)
                         cached = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else None
-                        is_complete = _cached_analysis_is_complete(cached)
+                        is_complete = use_odds_api and _cached_analysis_is_complete(cached)
                         if is_complete:
                             analysis = _load_cached_analysis(game)
                         else:
                             research = collect_game_research(game)
                             try:
-                                attach_sportsbook_quotes(game, research)
+                                attach_sportsbook_quotes(game, research, use_odds_api=use_odds_api)
                             except Exception as odds_exc:
                                 research["verified_player_prop_markets"] = []
                                 research["verified_sportsbook_game_markets"] = []
@@ -1000,7 +1118,7 @@ def main() -> int:
                     else:
                         research = collect_game_research(game)
                         try:
-                            attach_sportsbook_quotes(game, research)
+                            attach_sportsbook_quotes(game, research, use_odds_api=use_odds_api)
                         except Exception as odds_exc:
                             research["verified_player_prop_markets"] = []
                             research["verified_sportsbook_game_markets"] = []
@@ -1053,7 +1171,8 @@ def main() -> int:
             f"AI analysis completed for {success_count} of {len(games)} games.\n"
             + ("Cached analysis reused; no AI API calls were made.\n" if reuse_cache else
                "Only missing/incomplete cache entries were refreshed; complete entries were reused.\n" if refresh_incomplete else
-               "Fresh independent research and multi-provider analysis completed; results were saved to the local cache.\n")
+               ("Fresh independent research completed with The Odds API disabled; prop suggestions are unverified.\n" if not use_odds_api else
+                "Fresh independent research and AI analysis completed; results were saved to the local cache.\n"))
             + f"\nSaved to:\n{output}"
         )
         provider_usage = get_provider_usage_stats()
@@ -1090,6 +1209,20 @@ def main() -> int:
         if provider_failures:
             provider_summary += "\nProvider failures: " + " | ".join(provider_failures)
         message += f"\n\nAI provider ensemble:\n{provider_summary}\n\nProvider API usage:\n{usage_report}"
+        odds_usage = get_run_usage_stats()
+        message += (
+            "\n\nOdds API credit monitor:\n"
+            f"Preflight status: {odds_preflight.get('status', 'not checked')}\n"
+            f"Credits remaining (preflight): {odds_preflight.get('requests_remaining', 'unknown')}\n"
+            f"Conservative maximum estimate for selected slate: {estimated_odds_max}\n"
+            f"API requests this run: {odds_usage.get('requests', 0)}\n"
+            f"Credits charged this run (from x-requests-last): {odds_usage.get('credits_used', 0)}\n"
+            f"Latest reported remaining: {odds_usage.get('requests_remaining', 'unknown')}\n"
+            f"Protected reserve: {int(__import__('os').environ.get('ODDS_API_RESERVE_CREDITS', '25'))} "
+            "credits (configurable with ODDS_API_RESERVE_CREDITS)."
+            if use_odds_api else
+            "\n\nOdds API credit monitor: disabled by user (--no-odds-api)."
+        )
         if failures:
             message += f"\n\n{len(failures)} matchup analyses failed. See Betting_Spreads.log."
         log_path.write_text(message + ("\n\n" + "\n".join(failures) if failures else "") + "\n", encoding="utf-8")
