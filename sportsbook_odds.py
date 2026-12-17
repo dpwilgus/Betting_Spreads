@@ -56,7 +56,7 @@ def get_credit_status(refresh: bool = True) -> dict[str, Any]:
         return {"status": "no_api_key", "requests_remaining": None}
     if refresh:
         try:
-            _payload, headers = _request_json("/sports")
+            _payload, headers = _request_json("/sports/")
             _save_quota_state(headers)
             return {
                 "status": "live",
