@@ -2492,6 +2492,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     if quality_gaps:
         existing_gaps = data.setdefault("data_gaps", [])
         existing_gaps.extend(quality_gaps[:max(0, 4 - len(existing_gaps))])
+    # Attach season/recent per-game evidence before research-only candidates are
+    # moved into their separate workbook collections.
+    attach_per_game_averages(data, player_usage, _expected_market_key)
     if research_only:
         research_picks = [
             pick for pick in data.get("picks", [])
@@ -2552,7 +2555,6 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     if not research_only and len(picks) >= 3 and verified_td_count >= 3:
         data["analysis_quality_status"] = "COMPLETE"
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
-    attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
     data["analysis_version"] = 24
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
