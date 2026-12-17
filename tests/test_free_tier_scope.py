@@ -80,14 +80,33 @@ class FreeTierScopeTests(unittest.TestCase):
         self.assertEqual(_filter_partial_period_game_picks(data), [])
         self.assertEqual(len(data["picks"]), 1)
 
-    def test_validator_rejects_fewer_than_five_picks(self):
+    def test_validator_requires_at_least_three_picks_when_exact_counts_requested(self):
         data = {
             "summary": "Summary", "game_script": "Script",
-            "picks": [], "touchdown_scorers": [{}, {}, {}],
+            "picks": [{
+                "rank": rank, "market_type": "Player Prop",
+                "player_or_team": f"Player {rank}",
+                "bet_description": "Over 50.5 receiving yards",
+                "market_line": "Not verified", "play_threshold": "50.5",
+                "estimated_hit_probability": 55, "confidence": 6,
+                "statistical_rationale": "Volume supports the line",
+                "risk_factors": "Role uncertainty", "data_quality": "Limited",
+            } for rank in range(1, 3)],
+            "touchdown_scorers": [{}, {}, {}],
             "injury_impact": [], "data_gaps": [],
         }
-        with self.assertRaisesRegex(RuntimeError, "exactly five"):
+        with self.assertRaisesRegex(RuntimeError, "at least three"):
             _validate_analysis(data, require_exact_counts=True)
+        data["picks"].append({
+            "rank": 3, "market_type": "Player Prop",
+            "player_or_team": "Player 3",
+            "bet_description": "Over 50.5 receiving yards",
+            "market_line": "Not verified", "play_threshold": "50.5",
+            "estimated_hit_probability": 55, "confidence": 6,
+            "statistical_rationale": "Volume supports the line",
+            "risk_factors": "Role uncertainty", "data_quality": "Limited",
+        })
+        _validate_analysis(data, require_exact_counts=True)
 
     def test_validator_rejects_fewer_than_three_scorers_after_sanitization(self):
         picks = [{
