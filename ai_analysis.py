@@ -884,8 +884,8 @@ def _validate_analysis(
     underdog_response = data.get("underdog_analysis", [])
     picks = data.get("picks")
     scorers = data.get("touchdown_scorers")
-    if not isinstance(picks, list) or len(picks) > 5 or (require_exact_counts and len(picks) != 5):
-        raise RuntimeError("AI response must contain exactly five betting opportunities." if require_exact_counts else "AI response must contain at most five betting opportunities.")
+    if not isinstance(picks, list) or len(picks) > 5 or (require_exact_counts and len(picks) < 3):
+        raise RuntimeError("AI response must contain at least three betting opportunities." if require_exact_counts else "AI response must contain at most five betting opportunities.")
     if not isinstance(scorers, list) or len(scorers) > 3 or (require_exact_counts and len(scorers) != 3):
         raise RuntimeError("AI response must contain exactly three touchdown candidates." if require_exact_counts else "AI response may contain at most three touchdown candidates.")
     # These are optional output sections. Treat omitted sections as empty rather
@@ -1038,9 +1038,9 @@ def _validate_analysis(
                     "AI suggested a player prop for someone not found on either current ESPN roster: "
                     + str(item.get("player_or_team", ""))
                 )
-    if require_exact_counts and len(picks) != 5:
+    if require_exact_counts and len(picks) < 3:
         raise RuntimeError(
-            f"AI response must contain exactly five betting opportunities; received {len(picks)}."
+            f"AI response must contain at least three betting opportunities; received {len(picks)}."
         )
     for item in scorers:
         probability = float(item.get("estimated_td_probability", -1))
