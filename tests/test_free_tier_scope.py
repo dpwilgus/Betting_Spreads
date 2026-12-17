@@ -92,7 +92,14 @@ class FreeTierScopeTests(unittest.TestCase):
                 "statistical_rationale": "Volume supports the line",
                 "risk_factors": "Role uncertainty", "data_quality": "Limited",
             } for rank in range(1, 3)],
-            "touchdown_scorers": [{}, {}, {}],
+            "touchdown_scorers": [
+                {"rank": 1, "player": "Scorer 1", "team": "Team",
+                 "estimated_td_probability": 25, "confidence": 6},
+                {"rank": 2, "player": "Scorer 2", "team": "Team",
+                 "estimated_td_probability": 20, "confidence": 6},
+                {"rank": 3, "player": "Scorer 3", "team": "Team",
+                 "estimated_td_probability": 15, "confidence": 6},
+            ],
             "injury_impact": [], "data_gaps": [],
         }
         with self.assertRaisesRegex(RuntimeError, "at least three"):
