@@ -2231,18 +2231,31 @@ def _merge_provider_analyses(
 def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -> dict[str, Any]:
     """Collect independent evidence, query every configured AI provider, and reconcile their picks."""
     research = research or collect_game_research(game)
-    base = Path(__file__).resolve().parent / "agents"
-    # Restore the fuller gold-standard analysis method and independent quality review.
-    instructions = (
-        (base / "NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
-        + "\n\nQUALITY REVIEW CHECKLIST\n"
-        + (base / "PROBABILITY_REVIEW.md").read_text(encoding="utf-8")
-        + "\n\nREQUIRED JSON OUTPUT SCHEMA (follow every required field and type exactly):\n"
-        + json.dumps(ANALYSIS_SCHEMA, ensure_ascii=False, separators=(",", ":"))
-    )
+    research_only = research.get("odds_api_enabled") is False
+    if research_only:
+        # Research-only analysis must not inherit the paid/verified-market analyst
+        # reference. Its conflicting quote requirements and large instruction
+        # payload left Groq with only ~3.3k research characters under the free TPM
+        # budget, which routinely produced valid but empty recommendation arrays.
+        instructions = (
+            "You are an evidence-first NFL player-prop research analyst. "
+            "Use only the supplied matchup research, current roster candidates, "
+            "season/recent player usage, role, availability, and opponent evidence. "
+            "Do not invent players, statistics, injuries, lines, prices, sportsbooks, "
+            "quotes, or sources. Return one JSON object matching this schema exactly: "
+            + json.dumps(ANALYSIS_SCHEMA, ensure_ascii=False, separators=(",", ":"))
+        )
+    else:
+        base = Path(__file__).resolve().parent / "agents"
+        instructions = (
+            (base / "NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
+            + "\n\nQUALITY REVIEW CHECKLIST\n"
+            + (base / "PROBABILITY_REVIEW.md").read_text(encoding="utf-8")
+            + "\n\nREQUIRED JSON OUTPUT SCHEMA (follow every required field and type exactly):\n"
+            + json.dumps(ANALYSIS_SCHEMA, ensure_ascii=False, separators=(",", ":"))
+        )
     matchup = f"{game['Away Team']} at {game['Home Team']}"
     team_names = (str(game["Away Team"]), str(game["Home Team"]))
-    research_only = research.get("odds_api_enabled") is False
     original_research = research.get("research_text", "No independent research was available.")
     # Compute and feed the same per-game averages that will be displayed in the
     # workbook, so they are part of prop selection rather than post-hoc decoration.
@@ -2256,85 +2269,78 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             + json.dumps(player_research_summary, ensure_ascii=False, separators=(",", ":"))
         )
 
-    user_prefix = (
-        f"Analyze this upcoming NFL matchup: {matchup}. Kickoff: {game.get('Game Date (ET)', 'Not supplied')}. "
-        f"ESPN line: {game.get('Betting Line', 'Unavailable')}. "
-        f"Status: {game.get('Game Status', 'Not supplied')}.\n"
-        "Use supplied research only; never invent stats, injuries, markets, prices, sources or dates. "
-        "Do not state NFL-wide rankings (for example No. 1 pass defense) unless the supplied "
-        "independent research explicitly contains that exact ranking; matchup team stats and recent "
-        "splits cannot establish a league-wide rank. Omit unsupported ranking claims. "
-        "Return JSON only with summary, game_script, picks, touchdown_scorers, "
-        "injury_impact and data_gaps. Include all schema fields. All probability values "
-        "must use percentage points from 0 to 100 (for example, 60 means 60%, not 0.60). "
-        f"Only these teams: {team_names[0]} and {team_names[1]}. "
-        "Target three ranked PLAYER PROPS when at least three exact, defensible, eligible quotes are supported; "
-        "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. " 
-        "Evaluate the full quoted candidate pool before ranking. "
-        "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. "
-        "Do not return game-level bets, "
-        "moneylines, spreads, totals, model-only leans, or unverified props in this section. "
-        "Return three anytime-touchdown candidates when three verified and eligible scorers are supported; "
-        "if fewer qualify, return only those supported and disclose the shortfall. Select only players whose exact names "
-        "also appear in a supplied verified player_anytime_td YES quote. Do not use a TD probability "
-        "as a substitute for a sportsbook market. Never invent statistics, lines, prices or sources. "
-        "For Over/Under props, begin bet_description with the exact side and numeric line "
-        "(for example, 'Over 50.5 rushing yards'); do not paraphrase or round the point. "
-        "If no quoted prop has a defensible edge, say so explicitly; never invent or approximate "
-        "a sportsbook line. Review the researched starters, usage leaders and named injury "
-        "beneficiaries. Compare each exact threshold with season and last-three-game averages, "
-        "opportunity volume and opponent matchup. Do not produce any game-level recommendation, "
-        "moneyline, spread, total, or team-total pick. A separate deterministic statistical module "
-        "calculates game-level spread and total comparisons after AI analysis. "
-        "Do not add a separate underdog or upset assessment. "
-        "TDs require the player's own scoring role; passing TDs do not qualify a QB. "
-        "Injury/news impacts: only material offensive absences, key defensive stars and verified "
-        "role/QB news; investigate named replacements without assuming inherited production. "
-        "Use 'Team unit' only for an elite defensive absence. Questionable players are conditional, "
-        "confidence <=6, with explicit risk; Questionable TD risk_factors must start 'Questionable:'. "
-        "Exclude doubtful, out and IR; missing status is not proof of active. Prioritize dated Adam "
-        "Schefter ESPN reports. Return no more than five material injury/news impacts. "
-        "summary <= 90 words; game_script <= 65; statistical_rationale <= 24 words; "
-        "risk_factors <= 14 words; return no more than five material injury/news impacts; "
-        "data_gaps <= 4 short items. No commentary outside JSON.\n"
-    )
-
     if research_only:
-        user_prefix = user_prefix.replace(
+        # Keep the free-tier prompt focused on actionable full-game player markets.
+        # The system instruction already carries the schema; avoid repeating the
+        # lengthy paid-mode instructions and their verified-quote contradictions.
+        user_prefix = (
+            f"Analyze {matchup}. Kickoff: {game.get('Game Date (ET)', 'Not supplied')}. "
+            f"ESPN line: {game.get('Betting Line', 'Unavailable')}. "
+            "This is RESEARCH-ONLY: sportsbook odds retrieval is disabled. "
+            "Use only players in the supplied selected-player candidates/current rosters. "
+            "Review both teams, not just the first team's players. "
+            "Return up to five distinct, ranked full-game PLAYER PROPS when the evidence supports them. "
+            "Use only supported player markets such as passing yards, rushing yards, receiving yards, "
+            "receptions, or other explicitly evidenced full-game player statistics. "
+            "For each prop, compare the model threshold with the player's season and last-three-game "
+            "per-game averages, role/opportunity, recent usage, and opponent matchup. "
+            "Set bet_description to a clear side and model threshold (for example Over 54.5 receiving yards); "
+            "set play_threshold to the same threshold; set market_line exactly to "
+            "'NOT VERIFIED — no sportsbook odds requested'. This threshold is a model research threshold, "
+            "not a claimed sportsbook line. Do not invent or imply a price, sportsbook, quote, or live line. "
+            "Never recommend anytime TD or first TD in picks; those belong only in touchdown_scorers. "
+            "Return up to three research-based anytime-TD candidates only when player scoring role, "
+            "usage, red-zone evidence, and team identity are supported. Do not treat passing TDs as a "
+            "QB's own touchdown scoring role. Use supplied availability evidence; absence of an injury "
+            "designation is not confirmation that a player is active. "
+            "Do not include game spreads, totals, moneylines, team totals, first-half/quarter markets, "
+            "kicker props, field goals, sacks, tackles, or players with no meaningful role evidence. "
+            "Do not force a minimum count. If evidence is insufficient, return an empty list and explain "
+            "the specific missing evidence in data_gaps. Keep rationales concise and factual. "
+            "No unsupported league rankings. Injury/news impacts are optional and must be evidence-backed. "
+            "Return JSON only; no markdown or commentary."
+        )
+    else:
+        user_prefix = (
+            f"Analyze this upcoming NFL matchup: {matchup}. Kickoff: {game.get('Game Date (ET)', 'Not supplied')}. "
+            f"ESPN line: {game.get('Betting Line', 'Unavailable')}. "
+            f"Status: {game.get('Game Status', 'Not supplied')}.\n"
+            "Use supplied research only; never invent stats, injuries, markets, prices, sources or dates. "
+            "Do not state NFL-wide rankings (for example No. 1 pass defense) unless the supplied "
+            "independent research explicitly contains that exact ranking; matchup team stats and recent "
+            "splits cannot establish a league-wide rank. Omit unsupported ranking claims. "
+            "Return JSON only with summary, game_script, picks, touchdown_scorers, "
+            "injury_impact and data_gaps. Include all schema fields. All probability values "
+            "must use percentage points from 0 to 100 (for example, 60 means 60%, not 0.60). "
+            f"Only these teams: {team_names[0]} and {team_names[1]}. "
             "Target three ranked PLAYER PROPS when at least three exact, defensible, eligible quotes are supported; "
-            "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. ",
-            "Target up to three ranked PLAYER PROPS when the independent usage, role, matchup and availability evidence supports them; "
-            "return fewer when the evidence is insufficient and disclose the shortfall. "
-        )
-        user_prefix = user_prefix.replace(
-            "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. ",
-            "The Odds API is explicitly disabled. Recommend only research-supported player prop ideas using the supplied season/recent usage, role, matchup and availability evidence. "
-            "Do not invent or imply a sportsbook, current line, price, or quote. Give a clearly labeled model threshold and explain that it is an unverified research suggestion. "
-        )
-        user_prefix = user_prefix.replace(
-            "Do not return game-level bets, "
-            "moneylines, spreads, totals, model-only leans, or unverified props in this section. ",
-            "Do not return game-level bets, moneylines, spreads, totals, or team-total picks in this section. "
-            "For every research-only player prop, put 'Not verified — no sportsbook odds requested' in market_line. "
-        )
-        user_prefix = user_prefix.replace(
+            "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. "
+            "Evaluate the full quoted candidate pool before ranking. "
+            "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. "
+            "Do not return game-level bets, moneylines, spreads, totals, model-only leans, or unverified props in this section. "
             "Return three anytime-touchdown candidates when three verified and eligible scorers are supported; "
             "if fewer qualify, return only those supported and disclose the shortfall. Select only players whose exact names "
             "also appear in a supplied verified player_anytime_td YES quote. Do not use a TD probability "
-            "as a substitute for a sportsbook market. Never invent statistics, lines, prices or sources. ",
-            "Return up to three research-based anytime-touchdown candidates when current-season role, usage and scoring evidence support them. "
-            "Do not require a sportsbook quote because odds retrieval was disabled. Clearly identify each as unverified; never invent a sportsbook, line or price. "
-            "Never invent statistics or sources. "
-        )
-        user_prefix = user_prefix.replace(
+            "as a substitute for a sportsbook market. Never invent statistics, lines, prices or sources. "
+            "For Over/Under props, begin bet_description with the exact side and numeric line "
+            "(for example, 'Over 50.5 rushing yards'); do not paraphrase or round the point. "
             "If no quoted prop has a defensible edge, say so explicitly; never invent or approximate "
-            "a sportsbook line. ",
-            "If the supplied research does not support a defensible prop threshold, omit it rather than inventing one. "
-        )
-        user_prefix += (
-            "RESEARCH-ONLY OVERRIDE: These instructions supersede any general verified-sportsbook-only "
-            "guidance in the analyst reference materials for this run. Output research suggestions, "
-            "not claims about available sportsbook markets. "
+            "a sportsbook line. Review the researched starters, usage leaders and named injury "
+            "beneficiaries. Compare each exact threshold with season and last-three-game averages, "
+            "opportunity volume and opponent matchup. Do not produce any game-level recommendation, "
+            "moneyline, spread, total, or team-total pick. A separate deterministic statistical module "
+            "calculates game-level spread and total comparisons after AI analysis. "
+            "Do not add a separate underdog or upset assessment. "
+            "TDs require the player's own scoring role; passing TDs do not qualify a QB. "
+            "Injury/news impacts: only material offensive absences, key defensive stars and verified "
+            "role/QB news; investigate named replacements without assuming inherited production. "
+            "Use 'Team unit' only for an elite defensive absence. Questionable players are conditional, "
+            "confidence <=6, with explicit risk; Questionable TD risk_factors must start 'Questionable:'. "
+            "Exclude doubtful, out and IR; missing status is not proof of active. Prioritize dated Adam "
+            "Schefter ESPN reports. Return no more than five material injury/news impacts. "
+            "summary <= 90 words; game_script <= 65; statistical_rationale <= 24 words; "
+            "risk_factors <= 14 words; return no more than five material injury/news impacts; "
+            "data_gaps <= 4 short items. No commentary outside JSON.\n"
         )
 
     prompt_metadata: dict[str, tuple[bool, bool, int]] = {}
@@ -2556,7 +2562,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data["analysis_quality_status"] = "COMPLETE"
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 24
+    data["analysis_version"] = 25
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
