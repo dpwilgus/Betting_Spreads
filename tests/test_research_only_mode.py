@@ -51,7 +51,7 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         }
         research = {
             "odds_api_enabled": False,
-            "research_text": "Independent ESPN player usage and availability evidence.",
+            "research_text": "\\n\\n".join(\n                f"ESPN CURRENT-SEASON PLAYER GAME LOGS — Candidate {index} (WR): " + ("recent target and receiving usage evidence " * 18)\n                for index in range(24)\n            ),
             "verified_player_prop_markets": [],
             "verified_sportsbook_game_markets": [],
             "selected_player_candidates": {},
@@ -91,7 +91,7 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         self.assertNotIn("QUALITY REVIEW CHECKLIST", captured["instructions"])
         self.assertNotIn("Every returned pick must match an exact supplied Odds API", captured["prompt"])
         self.assertIn("Review both teams", captured["prompt"])
-        self.assertIn("model threshold", captured["prompt"])
+        self.assertIn("model threshold", captured["prompt"])\n        self.assertGreater(len(captured["prompt"]), 8000)
 
 
 if __name__ == "__main__":
