@@ -878,7 +878,7 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 24:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 25:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
