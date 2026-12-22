@@ -39,7 +39,7 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         captured = {}
 
         def fake_generate(_instructions, _prefix, validator=None, prompt_factory=None):
-            captured["prompt"] = prompt_factory("groq")[1]
+            captured["instructions"], captured["prompt"] = prompt_factory("groq")
             return [(model_result, "groq")], [], ["groq"]
 
         game = {
@@ -87,6 +87,11 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         self.assertEqual(result["analysis_quality_status"], "RESEARCH_ONLY")
         self.assertIn("Odds API is explicitly disabled", captured["prompt"])
         self.assertIn("unverified research suggestion", captured["prompt"].lower())
+        self.assertIn("evidence-first NFL player-prop research analyst", captured["instructions"])
+        self.assertNotIn("QUALITY REVIEW CHECKLIST", captured["instructions"])
+        self.assertNotIn("Every returned pick must match an exact supplied Odds API", captured["prompt"])
+        self.assertIn("Review both teams", captured["prompt"])
+        self.assertIn("model threshold", captured["prompt"])
 
 
 if __name__ == "__main__":
