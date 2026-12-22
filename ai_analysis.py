@@ -2276,7 +2276,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         user_prefix = (
             f"Analyze {matchup}. Kickoff: {game.get('Game Date (ET)', 'Not supplied')}. "
             f"ESPN line: {game.get('Betting Line', 'Unavailable')}. "
-            "This is RESEARCH-ONLY: sportsbook odds retrieval is disabled. "
+            "This is RESEARCH-ONLY: the Odds API is explicitly disabled and no sportsbook odds were requested. "
             "Use only players in the supplied selected-player candidates/current rosters. "
             "Review both teams, not just the first team's players. "
             "Return up to five distinct, ranked full-game PLAYER PROPS when the evidence supports them. "
@@ -2287,7 +2287,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             "Set bet_description to a clear side and model threshold (for example Over 54.5 receiving yards); "
             "set play_threshold to the same threshold; set market_line exactly to "
             "'NOT VERIFIED — no sportsbook odds requested'. This threshold is a model research threshold, "
-            "not a claimed sportsbook line. Do not invent or imply a price, sportsbook, quote, or live line. "
+            "not a claimed sportsbook line. Label each as an unverified research suggestion. Do not invent or imply a price, sportsbook, quote, or live line. "
             "Never recommend anytime TD or first TD in picks; those belong only in touchdown_scorers. "
             "Return up to three research-based anytime-TD candidates only when player scoring role, "
             "usage, red-zone evidence, and team identity are supported. Do not treat passing TDs as a "
