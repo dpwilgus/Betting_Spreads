@@ -1022,9 +1022,11 @@ def requested_week(arguments: list[str]) -> int | None:
 
 
 def estimate_odds_api_max_credits(games: list[dict]) -> int:
-    """Conservative upper bound: discovery plus every requested market, one US region."""
+    """Worst-case upper bound including discovery for each of the three odds passes."""
+    # Pass 1, optional player supplement, and optional first-TD pass each
+    # perform their own /markets discovery request before fetching odds.
     per_game = (
-        1 + len(GAME_MARKETS) + len(PASS1_MARKETS)
+        3 + len(GAME_MARKETS) + len(PASS1_MARKETS)
         + len(SUPPLEMENTAL_PLAYER_MARKETS) + len(PASS2_TD_MARKETS)
     )
     return sum(1 for game in games if not game_is_no_longer_pregame(game)) * per_game
