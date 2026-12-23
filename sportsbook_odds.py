@@ -28,6 +28,8 @@ GAME_MARKETS = ("h2h", "spreads", "totals")
 # An exhausted plan quota is terminal for the current slate run. Reset at
 # application-run start; never spend more requests retrying every matchup.
 _ODDS_API_QUOTA_EXHAUSTED_REASON: str | None = None
+# In-memory balance survives quota-state file write failures during this process.
+_LAST_KNOWN_REMAINING_CREDITS: int | None = None
 _ODDS_API_RESERVE_CREDITS = max(0, int(os.environ.get("ODDS_API_RESERVE_CREDITS", "25")))
 _RUN_USAGE: dict[str, Any] = {
     "requests": 0, "credits_used": 0, "requests_last": 0,
@@ -303,20 +305,31 @@ def _load_quota_state(max_age_hours: int | None = None) -> dict[str, Any]:
 
 
 def _known_remaining_credits() -> int | None:
+    global _LAST_KNOWN_REMAINING_CREDITS
     state = _load_quota_state(max_age_hours=1)
-    return _as_int(state.get("requests_remaining"))
+    persisted = _as_int(state.get("requests_remaining"))
+    if persisted is not None:
+        _LAST_KNOWN_REMAINING_CREDITS = persisted
+        return persisted
+    return _LAST_KNOWN_REMAINING_CREDITS
 
 
 def _save_quota_state(headers: dict[str, str]) -> None:
+    global _LAST_KNOWN_REMAINING_CREDITS
     remaining = headers.get("x-requests-remaining")
     used = headers.get("x-requests-used")
     last = headers.get("x-requests-last")
     if remaining in (None, "") and used in (None, "") and last in (None, ""):
         return
+    remaining_value = _as_int(remaining)
+    # Update the safety-critical in-memory balance before attempting disk I/O.
+    # If the cache directory is read-only/full, reserve checks still use live headers.
+    if remaining_value is not None:
+        _LAST_KNOWN_REMAINING_CREDITS = remaining_value
     path = _quota_state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     state = {
-        "requests_remaining": _as_int(remaining),
+        "requests_remaining": remaining_value,
         "requests_used": _as_int(used),
         "requests_last": _as_int(last),
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
