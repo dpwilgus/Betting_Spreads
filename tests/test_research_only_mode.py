@@ -107,3 +107,23 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResearchPropDirectionTests(unittest.TestCase):
+    def test_rejects_opposite_over_under_directions(self):
+        self.assertFalse(ai_analysis._research_prop_direction_is_consistent({
+            "bet_description": "Over 55.5 receiving yards",
+            "play_threshold": "Under 58.5",
+        }))
+
+    def test_accepts_matching_directions(self):
+        self.assertTrue(ai_analysis._research_prop_direction_is_consistent({
+            "bet_description": "Over 55.5 receiving yards",
+            "play_threshold": "Over 58.5",
+        }))
+
+    def test_accepts_numeric_threshold_without_repeated_direction(self):
+        self.assertTrue(ai_analysis._research_prop_direction_is_consistent({
+            "bet_description": "Under 55.5 receiving yards",
+            "play_threshold": "54.5 receiving yards",
+        }))
