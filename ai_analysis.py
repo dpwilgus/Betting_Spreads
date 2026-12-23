@@ -1301,6 +1301,18 @@ def _filter_injury_impacts(
     return gaps
 
 
+def _research_prop_direction_is_consistent(pick: dict[str, Any]) -> bool:
+    """Reject research ideas whose description and threshold recommend opposite sides."""
+    description = str(pick.get("bet_description") or "")
+    threshold = str(pick.get("play_threshold") or "")
+    side_pattern = re.compile(r"\\b(over|under)\\b", re.IGNORECASE)
+    description_sides = {m.group(1).casefold() for m in side_pattern.finditer(description)}
+    threshold_sides = {m.group(1).casefold() for m in side_pattern.finditer(threshold)}
+    if len(description_sides) > 1 or len(threshold_sides) > 1:
+        return False
+    return not (description_sides and threshold_sides and description_sides != threshold_sides)
+
+
 def _expected_market_key(description: str) -> str | None:
     text = description.casefold()
     if any(term in text for term in ("first touchdown", "first td")):
@@ -2510,6 +2522,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
                 None, "player_anytime_td", "player_1st_td"
             }
             and pick.get("play_threshold")
+            and _research_prop_direction_is_consistent(pick)
         ][:5]
         for rank, pick in enumerate(research_picks, 1):
             pick["rank"] = rank
