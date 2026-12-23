@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -52,14 +53,24 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         research = {
             "odds_api_enabled": False,
             "research_text": (
-                "RESEARCH SOURCE INDEX\\n"
-                + "\\n".join(
+                "RESEARCH SOURCE INDEX\n"
+                + "\n".join(
                     f"ESPN player game log — Candidate {index}" for index in range(24)
                 )
-                + "\\n\\n"
-                + "\\n\\n".join(
+                + "\n\n"
+                + "\n\n".join(
                     f"ESPN CURRENT-SEASON PLAYER GAME LOGS — Candidate {index} (WR): "
-                    + ("recent target and receiving usage evidence " * 18)
+                    + json.dumps([
+                        {
+                            "player": f"Candidate {index}",
+                            "game": f"Game {game_number}",
+                            "targets": 8 + game_number % 3,
+                            "receptions": 5 + game_number % 2,
+                            "receiving_yards": 55 + game_number * 4,
+                            "usage_note": "Recent route participation and target share support evaluation.",
+                        }
+                        for game_number in range(12)
+                    ])
                     for index in range(24)
                 )
             ),
