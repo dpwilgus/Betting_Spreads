@@ -424,3 +424,22 @@ class OddsApiKeyPromptTests(unittest.TestCase):
             self.assertTrue(sportsbook_odds.ensure_api_key_configured(use_gui=False))
         prompt.assert_not_called()
 
+
+
+class QuotaPersistenceFailureTests(unittest.TestCase):
+    def test_live_balance_is_retained_when_quota_state_write_fails(self):
+        original = sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS
+        try:
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS = None
+            with patch.object(sportsbook_odds, "_quota_state_path", return_value=__import__("pathlib").Path("/quota-state-test.json")), \
+                 patch.object(sportsbook_odds.Path, "mkdir", side_effect=OSError("read-only filesystem")):
+                with self.assertRaisesRegex(OSError, "read-only"):
+                    sportsbook_odds._save_quota_state({
+                        "x-requests-remaining": "17",
+                        "x-requests-used": "83",
+                        "x-requests-last": "1",
+                    })
+            with patch.object(sportsbook_odds, "_load_quota_state", return_value={}):
+                self.assertEqual(sportsbook_odds._known_remaining_credits(), 17)
+        finally:
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS = original
