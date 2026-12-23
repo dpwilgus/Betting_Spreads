@@ -30,6 +30,7 @@ GAME_MARKETS = ("h2h", "spreads", "totals")
 _ODDS_API_QUOTA_EXHAUSTED_REASON: str | None = None
 # In-memory balance survives quota-state file write failures during this process.
 _LAST_KNOWN_REMAINING_CREDITS: int | None = None
+_LAST_KNOWN_REMAINING_CREDITS_AT: datetime | None = None
 _ODDS_API_RESERVE_CREDITS = max(0, int(os.environ.get("ODDS_API_RESERVE_CREDITS", "25")))
 _RUN_USAGE: dict[str, Any] = {
     "requests": 0, "credits_used": 0, "requests_last": 0,
@@ -59,16 +60,8 @@ def get_credit_status(refresh: bool = True) -> dict[str, Any]:
     if refresh:
         try:
             _payload, headers = _request_json("/sports/")
-            _save_quota_state(headers)
-            return {
-                "status": "live",
-                "requests_remaining": _as_int(headers.get("x-requests-remaining")),
-                "requests_used": _as_int(headers.get("x-requests-used")),
-                "requests_last": _as_int(headers.get("x-requests-last")),
-                "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            }
         except Exception as exc:
-            cached = _load_quota_state()
+            cached = _load_quota_state(max_age_hours=1)
             return {
                 "status": "stale_or_unavailable",
                 "requests_remaining": cached.get("requests_remaining"),
@@ -76,6 +69,22 @@ def get_credit_status(refresh: bool = True) -> dict[str, Any]:
                 "checked_at": cached.get("updated_at"),
                 "message": str(exc),
             }
+        checked_at = datetime.now(timezone.utc)
+        persistence_error = None
+        try:
+            _save_quota_state(headers)
+        except OSError as exc:
+            persistence_error = str(exc)
+        result = {
+            "status": "live",
+            "requests_remaining": _as_int(headers.get("x-requests-remaining")),
+            "requests_used": _as_int(headers.get("x-requests-used")),
+            "requests_last": _as_int(headers.get("x-requests-last")),
+            "checked_at": checked_at.isoformat(timespec="seconds"),
+        }
+        if persistence_error:
+            result["persistence_warning"] = persistence_error
+        return result
     cached = _load_quota_state()
     return {
         "status": "cached" if cached else "unavailable",
@@ -305,17 +314,23 @@ def _load_quota_state(max_age_hours: int | None = None) -> dict[str, Any]:
 
 
 def _known_remaining_credits() -> int | None:
-    global _LAST_KNOWN_REMAINING_CREDITS
+    global _LAST_KNOWN_REMAINING_CREDITS, _LAST_KNOWN_REMAINING_CREDITS_AT
+    now = datetime.now(timezone.utc)
+    if (_LAST_KNOWN_REMAINING_CREDITS is not None
+            and _LAST_KNOWN_REMAINING_CREDITS_AT is not None
+            and now - _LAST_KNOWN_REMAINING_CREDITS_AT <= timedelta(hours=1)):
+        return _LAST_KNOWN_REMAINING_CREDITS
     state = _load_quota_state(max_age_hours=1)
     persisted = _as_int(state.get("requests_remaining"))
     if persisted is not None:
-        _LAST_KNOWN_REMAINING_CREDITS = persisted
         return persisted
-    return _LAST_KNOWN_REMAINING_CREDITS
+    # A stale in-memory observation must not authorize a paid request.
+    refreshed = get_credit_status(refresh=True)
+    return _as_int(refreshed.get("requests_remaining"))
 
 
 def _save_quota_state(headers: dict[str, str]) -> None:
-    global _LAST_KNOWN_REMAINING_CREDITS
+    global _LAST_KNOWN_REMAINING_CREDITS, _LAST_KNOWN_REMAINING_CREDITS_AT
     remaining = headers.get("x-requests-remaining")
     used = headers.get("x-requests-used")
     last = headers.get("x-requests-last")
@@ -326,6 +341,7 @@ def _save_quota_state(headers: dict[str, str]) -> None:
     # If the cache directory is read-only/full, reserve checks still use live headers.
     if remaining_value is not None:
         _LAST_KNOWN_REMAINING_CREDITS = remaining_value
+        _LAST_KNOWN_REMAINING_CREDITS_AT = datetime.now(timezone.utc)
     path = _quota_state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     state = {
@@ -559,6 +575,20 @@ def fetch_event_quotes(
         f"/sports/{SPORT_KEY}/events",
         {"dateFormat": "iso"},
     )
+    # Use the newest quota observation before paid market discovery.
+    try:
+        _save_quota_state(event_headers)
+    except OSError:
+        pass  # The in-memory balance was updated before persistence was attempted.
+    event_remaining = _as_int(event_headers.get("x-requests-remaining"))
+    if event_remaining is not None and event_remaining <= _ODDS_API_RESERVE_CREDITS + 1:
+        return {
+            "quotes": [], "status": "reserve_protected",
+            "message": (f"Market discovery skipped to preserve the configured "
+                        f"{_ODDS_API_RESERVE_CREDITS}-credit reserve; "
+                        f"the latest events response reports {event_remaining} credits."),
+            "usage": event_headers,
+        }
     event = _find_event(game, events if isinstance(events, list) else [])
     if not event:
         return {
