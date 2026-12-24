@@ -276,7 +276,9 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 offset + 1, pick.get("player_or_team", ""),
                 pick.get("bet_description", ""), pick.get("average_per_game", ""),
                 pick.get("market_line", "Not verified"), pick.get("play_threshold", ""),
-                f"{pick.get('estimated_hit_probability', 0):.1f}%",
+                (f"{pick['historical_hits']}/{pick['historical_sample']} recent (not a prediction)"
+                 if pick.get("research_origin") == "historical_fallback"
+                 else f"{pick.get('estimated_hit_probability', 0):.1f}%"),
                 pick.get("confidence", ""), pick.get("statistical_rationale", ""),
                 pick.get("risk_factors", ""), pick.get("data_quality", ""),
             ]
@@ -295,6 +297,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     )
     research_pick_headers = list(headers)
     research_pick_headers[4] = "Sportsbook Line"
+    research_pick_headers[6] = "Model Estimate / Historical Results"
     research_pick_row = write_pick_section(
         next_pick_row + 1,
         "RESEARCH-BASED PLAYER PROP SUGGESTIONS — NOT SPORTSBOOK VERIFIED",
@@ -849,7 +852,7 @@ class ProgressWindow:
                 pass
             self.root = None
 
-def _analysis_cache_path(game: dict) -> Path:
+def _analysis_cache_path(game: dict, research_only: bool = False) -> Path:
     """Stable local cache key for a specific matchup and kickoff."""
     identity = "|".join((
         str(game.get("Away Team", "")),
@@ -857,11 +860,12 @@ def _analysis_cache_path(game: dict) -> Path:
         str(game.get("Game Date (ET)", "")),
     ))
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    return application_directory() / "analysis_cache" / f"{digest}.json"
+    filename = f"{digest}.research-only.json" if research_only else f"{digest}.json"
+    return application_directory() / "analysis_cache" / filename
 
 
 def _save_cached_analysis(game: dict, analysis: dict) -> None:
-    path = _analysis_cache_path(game)
+    path = _analysis_cache_path(game, research_only=analysis.get("research_mode") == "research_only_no_sportsbook_odds")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = path.with_suffix(path.suffix + ".tmp")
     try:
@@ -1052,7 +1056,8 @@ def main() -> int:
             games = select_games_gui(games)
         use_odds_api = "--no-odds-api" not in command_args
         if not reuse_cache:
-            ensure_configured()
+            if use_odds_api:
+                ensure_configured()
             cli_mode = any(
                 flag in command_args
                 for flag in ("--matchup", "--week", "--sunday-only", "--refresh-incomplete", "--no-gui", "--no-odds-api")
@@ -1103,7 +1108,7 @@ def main() -> int:
                         analysis = _load_cached_analysis(game)
                     elif refresh_incomplete:
                         cache_path = _analysis_cache_path(game)
-                        cached = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else None
+                        cached = json.loads(cache_path.read_text(encoding="utf-8")) if use_odds_api and cache_path.is_file() else None
                         is_complete = use_odds_api and _cached_analysis_is_complete(cached)
                         if is_complete:
                             analysis = _load_cached_analysis(game)
@@ -1166,7 +1171,8 @@ def main() -> int:
             progress_window.close()
 
         output = write_workbook(games, analyses, season, week)
-        success_count = len(games) - len(failures)
+        success_count = (len(games) - len(failures) if use_odds_api else
+                         sum(bool(a.get("ai_providers_used")) for a in analyses))
         message = (
             f"NFL Season {season}, Week {week}\n"
             f"{len(games)} matchups exported.\n"
@@ -1177,6 +1183,17 @@ def main() -> int:
                 "Fresh independent research and AI analysis completed; results were saved to the local cache.\n"))
             + f"\nSaved to:\n{output}"
         )
+        if not use_odds_api:
+            pregame = [(game, analysis) for game, analysis in zip(games, analyses)
+                       if not game_is_no_longer_pregame(game)]
+            covered = sum(bool(a.get("research_based_picks")) for _, a in pregame)
+            fallback_games = sum(bool(a.get("research_fallback_count")) for _, a in pregame)
+            message += (f"\n\nResearch prop coverage: {covered}/{len(pregame)} pregame matchups "
+                        f"({fallback_games} received historical fallback ideas).")
+            for game, analysis in pregame:
+                count = len(analysis.get("research_based_picks") or [])
+                message += (f"\n  {game['Away Team']} at {game['Home Team']}: {count} research props"
+                            + (" — evidence/analysis shortfall" if count < 3 else ""))
         provider_usage = get_provider_usage_stats()
         usage_lines = []
         for provider_name, stats in sorted(provider_usage.items()):

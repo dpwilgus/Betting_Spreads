@@ -105,6 +105,15 @@ class MatchupFilterTests(unittest.TestCase):
                 )
                 self.assertFalse(cache_path.with_suffix(cache_path.suffix + ".tmp").exists())
 
+    def test_research_only_cache_never_overwrites_verified_cache(self):
+        with tempfile.TemporaryDirectory() as directory, patch("main.application_directory", return_value=Path(directory)):
+            game = self.games[0]
+            _save_cached_analysis(game, {"verified": True})
+            _save_cached_analysis(game, {"research_mode": "research_only_no_sportsbook_odds"})
+            self.assertEqual(json.loads(_analysis_cache_path(game).read_text()), {"verified": True})
+            self.assertEqual(json.loads(_analysis_cache_path(game, research_only=True).read_text()),
+                             {"research_mode": "research_only_no_sportsbook_odds"})
+
     def test_cache_without_current_version_or_provider_is_incomplete(self):
         cached = {
             "picks": [{"bet_description": "Lions moneyline"}],

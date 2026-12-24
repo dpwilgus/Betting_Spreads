@@ -169,14 +169,14 @@ def _configure_keys() -> None:
         )
 
 
-def ensure_configured() -> list[tuple[Provider, str]]:
+def ensure_configured(allow_key_prompt: bool = True) -> list[tuple[Provider, str]]:
     """Return providers with credentials cached for the current analysis run."""
     global _CONFIGURED_PROVIDERS_CACHE
     if _CONFIGURED_PROVIDERS_CACHE is not None:
         return list(_CONFIGURED_PROVIDERS_CACHE)
 
     configured = _configured_providers()
-    if not configured:
+    if not configured and allow_key_prompt:
         _configure_keys()
         configured = _configured_providers()
     if not configured:
@@ -504,9 +504,10 @@ def generate_json_ensemble(
     user_prompt: str,
     validator: Callable[[dict[str, Any]], None] | None = None,
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
+    allow_key_prompt: bool = True,
 ) -> tuple[list[tuple[dict[str, Any], str]], list[str], list[str]]:
     """Use one successful provider with automatic fallback; opt into multi-model voting explicitly."""
-    configured = ensure_configured()
+    configured = ensure_configured() if allow_key_prompt else ensure_configured(allow_key_prompt=False)
     configured_names = [provider.name for provider, _ in configured]
     # Free-tier default: use the first successful provider with automatic fallback.
     # Set BETTING_AI_ENSEMBLE=1 only to opt into multi-provider ensemble voting.

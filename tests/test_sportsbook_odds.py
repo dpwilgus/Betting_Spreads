@@ -311,6 +311,31 @@ class OddsApiMarketTests(unittest.TestCase):
             sportsbook_odds.reset_odds_api_run_state()
 
 
+    def test_preflight_exhaustion_never_starts_events_request(self):
+        sportsbook_odds.reset_odds_api_run_state()
+        def exhausted():
+            sportsbook_odds._ODDS_API_QUOTA_EXHAUSTED_REASON = "OUT_OF_USAGE_CREDITS"
+            return None
+        try:
+            with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+                 patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+                 patch.object(sportsbook_odds, "_known_remaining_credits", side_effect=exhausted), \
+                 patch.object(sportsbook_odds, "_request_json") as request:
+                result = sportsbook_odds.fetch_event_quotes({"event_id": "quota"})
+            self.assertEqual(result["status"], "quota_exhausted")
+            request.assert_not_called()
+        finally:
+            sportsbook_odds.reset_odds_api_run_state()
+
+    def test_unknown_balance_skips_paid_requests(self):
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=None), \
+             patch.object(sportsbook_odds, "_request_json") as request:
+            result = sportsbook_odds.fetch_event_quotes({"event_id": "unknown"})
+        self.assertEqual(result["status"], "balance_unavailable")
+        request.assert_not_called()
+
     def test_reserve_protection_skips_odds_requests(self):
         game = {
             "event_id": "event-reserve",
