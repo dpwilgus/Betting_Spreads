@@ -381,6 +381,7 @@ def generate_json(
     validator: Callable[[dict[str, Any]], None] | None = None,
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
     provider_filter: str | None = None,
+    compact_research: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Try configured providers in order, optionally restricting the call to one provider."""
     configured = [
@@ -408,7 +409,7 @@ def generate_json(
                 )
                 continue
         request_user_prompt = provider_user
-        for attempt in range(3):
+        for attempt in range(2 if compact_research else 3):
             try:
                 result = _call_provider(provider, key, provider_system, request_user_prompt)
                 if not isinstance(result, dict):
@@ -438,6 +439,9 @@ def generate_json(
                 # exceed the same window again; record it and fall through to the
                 # next configured provider for this matchup instead.
                 if exc.code == 429 and "tokens per minute" in body.lower():
+                    if compact_research and attempt == 0 and (retry_after or wait_match) and 0 < delay <= 15:
+                        time.sleep(delay + 0.5)
+                        continue
                     failures.append(f"{provider.name}: HTTP {exc.code} {body}")
                     break
                 quota_exhausted = exc.code == 429 and any(
@@ -446,7 +450,7 @@ def generate_json(
                                    "daily limit", "billing")
                 )
                 transient = exc.code >= 500 or (exc.code == 429 and not quota_exhausted)
-                if transient and attempt < 2:
+                if transient and attempt < (1 if compact_research else 2):
                     # Respect provider-supplied retry windows instead of retrying too early.
                     time.sleep(min(max(delay, 0.5), 60))
                     continue
@@ -505,6 +509,7 @@ def generate_json_ensemble(
     validator: Callable[[dict[str, Any]], None] | None = None,
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
     allow_key_prompt: bool = True,
+    compact_research: bool = False,
 ) -> tuple[list[tuple[dict[str, Any], str]], list[str], list[str]]:
     """Use one successful provider with automatic fallback; opt into multi-model voting explicitly."""
     configured = ensure_configured() if allow_key_prompt else ensure_configured(allow_key_prompt=False)
@@ -519,6 +524,7 @@ def generate_json_ensemble(
             user_prompt,
             validator=validator,
             prompt_factory=prompt_factory,
+            **({"compact_research": True} if compact_research else {}),
         )
         return [(result, provider_name)], [], configured_names
 
@@ -532,6 +538,7 @@ def generate_json_ensemble(
                 validator=validator,
                 prompt_factory=prompt_factory,
                 provider_filter=provider.name,
+                **({"compact_research": True} if compact_research else {}),
             )
             results.append((result, provider_name))
         except Exception as exc:

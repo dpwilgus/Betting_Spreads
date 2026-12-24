@@ -1,7 +1,6 @@
 """Compact, source-linked evidence and non-predictive research-only prop fallback."""
 from __future__ import annotations
 
-import json
 import math
 import re
 from typing import Any
@@ -40,6 +39,74 @@ def _stats(usage: dict, key: str) -> tuple[float, list[float]] | None:
     if not games or games < 3 or total is None or len(values) != 3 or any(v is None for v in values):
         return None
     return round(total / games, 2), values
+
+
+def _touchdown_profile(usage: dict, position: str) -> dict | None:
+    """Observed own offensive touchdowns and workload, not passing TDs or red-zone guesses."""
+    games = number(usage.get("games_available"))
+    if games is None or games < 3:
+        return None
+    season = usage.get("season") or {}
+    recent = (usage.get("recent") or [])[:3]
+    if not recent:
+        return None
+    if position == "QB":
+        scoring_keys, opportunity_keys, minimum, high_volume = ("rushingTouchdowns",), ("rushingAttempts",), 3, 999
+    elif position == "RB":
+        scoring_keys, opportunity_keys, minimum, high_volume = ("rushingTouchdowns", "receivingTouchdowns"), ("rushingAttempts", "receivingTargets"), 4, 12
+    elif position in {"WR", "TE"}:
+        scoring_keys, opportunity_keys, minimum, high_volume = ("receivingTouchdowns", "rushingTouchdowns"), ("receivingTargets", "rushingAttempts"), 2.5, 6
+    else:
+        return None
+
+    def valid_stat(stats, key):
+        value = number(stats.get(key))
+        return value if value is not None and value >= 0 else None
+
+    # Use only consistently available categories and explicitly label partial
+    # category coverage; never infer a TD from passingTouchdowns.
+    stats_rows = [item.get("stats") or {} for item in recent]
+    score_keys = [key for key in scoring_keys if valid_stat(season, key) is not None]
+    if not score_keys:
+        return None
+    score_games = [
+        sum(valid_stat(stats, key) for key in score_keys)
+        for stats in stats_rows if all(valid_stat(stats, key) is not None for key in score_keys)
+    ]
+    volume_keys = [key for key in opportunity_keys if valid_stat(season, key) is not None]
+    if not volume_keys:
+        return None
+    volume_games = [
+        sum(valid_stat(stats, key) for key in volume_keys)
+        for stats in stats_rows if all(valid_stat(stats, key) is not None for key in volume_keys)
+    ]
+    if not score_games or not volume_games:
+        return None
+    total = sum(valid_stat(season, key) for key in score_keys)
+    season_volume = sum(valid_stat(season, key) for key in volume_keys) / games
+    recent_volume = sum(volume_games) / len(volume_games)
+    # A scoring candidate must have current workload. A high-volume non-scorer
+    # is a lower-tier watch candidate, never presented as a demonstrated scorer.
+    volume = min(season_volume, recent_volume)
+    if position == "QB":
+        eligible = total >= 2 and volume >= minimum
+    else:
+        eligible = (total >= 1 and volume >= minimum) or (volume >= high_volume and len(score_keys) == len(scoring_keys) and len(score_games) == len(recent))
+        # Receiving-only WR/TE coverage is sufficient to identify a volume watch
+        # for that documented role; do not assert zero total offensive TDs.
+        if position in {"WR", "TE"} and volume >= high_volume and "receivingTouchdowns" in score_keys:
+            eligible = True
+    if not eligible:
+        return None
+    sample = len(score_games)
+    return {
+        "season_total": total, "season_rate": round(total / games, 3),
+        "recent_values": score_games, "recent_games_scored": sum(value > 0 for value in score_games),
+        "recent_sample": sample, "season_opportunities": round(season_volume, 2),
+        "recent_opportunities": round(recent_volume, 2),
+        "scoring_categories": score_keys, "opportunity_categories": volume_keys,
+        "partial_categories": len(score_keys) < len(scoring_keys),
+    }
 
 
 def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str]) -> list[dict]:
@@ -98,14 +165,11 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 if values[0] <= 0:
                     continue
                 markets[market] = values
-            if not markets:
+            # Retain TD-specific usage even when no yardage market qualifies.
+            # Missing TD values are not silently converted to zero.
+            td = _touchdown_profile(usage, position)
+            if not markets and not td:
                 continue
-            td = {}
-            for stat in ("rushingTouchdowns", "receivingTouchdowns"):
-                if values := _stats(usage, stat):
-                    td[stat] = values
-            # Keep the data needed for the chosen markets and the workload
-            # evidence alongside the player, not in a separate oversized block.
             workload_stats = {}
             for market in markets:
                 workload = MARKETS[market][2]
@@ -119,8 +183,8 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
             })
         # Favor established, current workloads and retain deterministic order.
         rows.sort(key=lambda r: (
-            max(min(v[0], sum(v[1]) / 3) / next(m[3] for m in MARKETS.values() if m[2] == stat)
-                for stat, v in r["workload"].items()), number(r["games"]) or 0
+            max((min(v[0], sum(v[1]) / 3) / next(m[3] for m in MARKETS.values() if m[2] == stat)
+                for stat, v in r["workload"].items()), default=0), number(r["games"]) or 0
         ), reverse=True)
         grouped.append(rows)
     balanced = []
@@ -129,56 +193,6 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
             if index < len(group):
                 balanced.append(group[index])
     return balanced
-
-
-def compact_prompt(rows: list[dict], research: dict, budget: int) -> tuple[str, bool]:
-    """Pack whole player records before optional team context; each retains its source."""
-    header = (
-        "SELECTED PLAYER EVIDENCE (current candidates; each statistic is "
-        "[season per-game average, [last 3 game values newest first]]. "
-        "Market keys identify full-game statistics; workload is in attempts/targets. "
-        "Source URLs are supplied with each row. Missing evidence is not zero. "
-        "Availability not confirmed unless explicitly stated.)"
-    )
-    if len(header) > budget:
-        return "", bool(rows)
-    lines = [header]
-    used = len(header)
-    omitted = False
-    for row in rows:
-        line = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
-        if used + 1 + len(line) <= budget:
-            lines.append(line)
-            used += 1 + len(line)
-        else:
-            omitted = True
-    # Optional opponent context, using complete sections only; never consume
-    # the primary evidence budget with the source index or news feed.
-    for section in str(research.get("research_text") or "").split("\n\n"):
-        if section.startswith("ESPN CURRENT-SEASON TEAM STATISTICS"):
-            if used + 2 + len(section) <= budget:
-                lines.append("\n" + section)
-                used += 2 + len(section)
-            else:
-                omitted = True
-    return "\n".join(lines), omitted
-
-
-def supported_pick(pick: dict, row: dict, market: str | None) -> bool:
-    """Require a real, supported full-game market and a consistent exact threshold."""
-    if market not in row["markets"]:
-        return False
-    description = str(pick.get("bet_description") or "")
-    threshold = str(pick.get("play_threshold") or "")
-    match = re.match(r"\s*(over|under)\s+(\d+(?:\.\d+)?)\b", description, re.I)
-    other = re.fullmatch(r"\s*(?:(over|under)\s+)?(\d+(?:\.\d+)?)\s*", threshold, re.I)
-    if not match or not other or float(match[2]) != float(other[2]):
-        return False
-    if description[match.end():].strip().casefold() != MARKETS[market][0]:
-        return False
-    if other[1] and match[1].casefold() != other[1].casefold():
-        return False
-    return True
 
 
 def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) -> list[dict]:
@@ -196,10 +210,8 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
             continue
         choices = []
         for market, (average, recent) in row["markets"].items():
-            # Primary yardage/reception markets; avoid counting workload itself
-            # as another candidate for the same player.
-            if market not in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}:
-                continue
+            # Select one supported market per player; workload markets are
+            # secondary choices when recent outcomes support the threshold.
             threshold = math.floor(average) + 0.5
             if threshold <= 0 or any(value < 0 for value in recent) and market == "player_receptions":
                 continue
@@ -215,10 +227,11 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
             choices.append((hits, market, side, threshold, average, recent_average, recent))
         if not choices:
             continue
-        hits, market, side, threshold, average, recent_average, recent = max(choices, key=lambda c: c[0])
+        hits, market, side, threshold, average, recent_average, recent = max(choices, key=lambda c: (c[0], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
         label = MARKETS[market][0]
         result.append({
             "market_type": "Player Prop", "player_or_team": row["player"],
+            "team": row["team"], "market_key": market, "side": side,
             "bet_description": f"{side} {threshold:g} {label}",
             "play_threshold": f"{side} {threshold:g}",
             "estimated_hit_probability": None,
@@ -235,3 +248,50 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
         })
         used.add(name_key(row["player"]))
     return result
+
+def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
+    """Rank independent current-season TD candidates, preserving observation counts."""
+    ranked = []
+    seen = set()
+    for row in rows:
+        profile = row.get("td")
+        key = name_key(row["player"])
+        if not profile or key in seen:
+            continue
+        seen.add(key)
+        total, rate = profile["season_total"], profile["season_rate"]
+        hits, sample = profile["recent_games_scored"], profile["recent_sample"]
+        recent_rate = sum(profile["recent_values"]) / sample
+        category_label = "rushing" if profile["scoring_categories"] == ["rushingTouchdowns"] else (
+            "receiving" if profile["scoring_categories"] == ["receivingTouchdowns"] else "rushing + receiving")
+        workload_label = "carries" if profile["opportunity_categories"] == ["rushingAttempts"] else (
+            "targets" if profile["opportunity_categories"] == ["receivingTargets"] else "carries + targets")
+        risk = "Observed TDs are not a forecast; scoring variance and goal-line usage unverified."
+        if profile["partial_categories"]:
+            risk += " Only available scoring categories counted."
+        if total == 0:
+            risk += " Volume-only watch; no TD recorded in the documented category."
+        if "questionable" in row["availability"].casefold():
+            risk = "Questionable: availability unconfirmed. " + risk
+        model = {
+            "player": row["player"], "team": row["team"], "availability": row["availability"],
+            "availability_evidence": "ESPN sourced current roster and injury report; confirm final game-day status.",
+            "estimated_td_probability": None, "historical_hits": hits, "historical_sample": sample,
+            "confidence": 4 if total > 0 else 2,
+            "average_per_game": f"{rate:.2f} season / {recent_rate:.2f} last {sample} ({category_label} TDs)",
+            "rationale": (
+                f"{total:g} documented {category_label} TDs in {row['games']} season games; "
+                f"scored in {hits}/{sample} recent games. {profile['season_opportunities']:.1f} season / "
+                f"{profile['recent_opportunities']:.1f} recent {workload_label}/game."
+            ),
+            "risk_factors": risk, "research_source": row["source"],
+            "research_origin": "historical_fallback", "market_key": "player_anytime_td",
+            "scoring_evidence": profile,
+        }
+        # Positive scoring evidence outranks volume-only watches; prefer current
+        # available roles over questionable designations, then production/usage.
+        score = (total > 0, "questionable" not in row["availability"].casefold(),
+                 rate * 3 + hits / sample + min(profile["recent_opportunities"], 20) * .03)
+        ranked.append((score, model))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return [model for _, model in ranked]
