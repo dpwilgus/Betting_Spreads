@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import ssl
 import sys
@@ -672,61 +673,148 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
     }
 
 
+def _shortlist_number(value: object) -> float | None:
+    """Never turn missing/non-finite observations into zero probabilities."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _historical_shortlist_score(hits: int, sample: int) -> float:
+    """Wilson lower bound of observed hit frequency, for ranking only.
+
+    Small samples receive less weight (e.g. 1/1 is not stronger evidence than
+    3/3). This is NOT a forward-looking hit probability or a calibrated model.
+    """
+    rate = hits / sample
+    z = 1.96
+    denominator = 1 + z * z / sample
+    centre = rate + z * z / (2 * sample)
+    margin = z * math.sqrt((rate * (1 - rate) + z * z / (4 * sample)) / sample)
+    return (centre - margin) / denominator
+
+
 def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10) -> list[dict]:
-    """Rank the strongest matchup recommendations across the selected slate."""
+    """Rank emitted, eligible player props and TDs in every analysis mode.
+
+    Verified model estimates and historical observations are different kinds
+    of evidence. Prefer verified candidates if both exist, then fill remaining
+    slots with research-only ideas; never imply an unquoted threshold is a bet.
+    """
     candidates = []
     for game, analysis in zip(games, analyses):
+        if game_is_no_longer_pregame(game):
+            continue
         matchup = f"{game.get('Away Team', 'Away')} at {game.get('Home Team', 'Home')}"
-        for pick in analysis.get("picks", []):
-            if (
-                not isinstance(pick, dict)
-                or pick.get("market_type") != "Player Prop"
-                or pick.get("market_quote_verified") is not True
-                or not str(pick.get("market_source") or "").startswith(("https://", "http://"))
-                or not pick.get("market_line")
-                or "NOT VERIFIED" in str(pick.get("market_line") or "")
-            ):
-                continue
-            confidence = int(pick.get("confidence", 0) or 0)
-            probability = float(pick.get("estimated_hit_probability", 0) or 0)
-            quality = str(pick.get("data_quality", "Limited"))
-            quality_bonus = {"Strong": 3, "Moderate": 2, "Limited": 0}.get(quality, 0)
-            market_type = str(pick.get("market_type", ""))
-            line = str(pick.get("market_line", "Not verified"))
-            if pick.get("market_source") and line and "NOT VERIFIED" not in line:
-                verification = "Sportsbook quote verified"
-            elif market_type == "Game Prop" and "NOT VERIFIED" in line:
-                verification = "Model-only period line — not sportsbook verified"
-            elif market_type == "Game Prop" and "ESPN" in line:
-                verification = "ESPN market snapshot — confirm sportsbook price"
-            elif market_type == "Game Prop":
-                verification = "Confirm current sportsbook line"
-            else:
-                verification = "Not independently verified"
-            candidates.append({
-                "matchup": matchup,
-                "game_date": game.get("Game Date (ET)", ""),
-                "market_type": market_type,
-                "player_or_team": pick.get("player_or_team", ""),
-                "bet_description": pick.get("bet_description", ""),
-                "market_line": line,
-                "play_threshold": pick.get("play_threshold", ""),
-                "probability": probability,
-                "confidence": confidence,
-                "quality": quality,
-                "verification": verification,
-                "rationale": pick.get("statistical_rationale", ""),
-                "risk_factors": pick.get("risk_factors", ""),
-                "_score": confidence * 100 + probability + quality_bonus,
-            })
-    candidates.sort(
-        key=lambda item: (item["_score"], item["confidence"], item["probability"]),
-        reverse=True,
-    )
-    result = candidates[:max(0, limit)]
-    for rank, item in enumerate(result, 1):
-        item["rank"] = rank
-        item.pop("_score", None)
+        game_date = game.get("Game Date (ET)", "")
+        for collection, research_only, td in (
+            ("picks", False, False),
+            ("touchdown_scorers", False, True),
+            ("research_based_picks", True, False),
+            ("research_based_touchdown_scorers", True, True),
+        ):
+            for item in analysis.get(collection, []) or []:
+                if not isinstance(item, dict) or (not td and item.get("market_type") != "Player Prop"):
+                    continue
+                player = str(item.get("player" if td else "player_or_team") or "").strip()
+                description = "Anytime Touchdown" if td else str(item.get("bet_description") or "").strip()
+                threshold = "Anytime TD (Yes)" if td else str(item.get("play_threshold") or "").strip()
+                if not player or not description:
+                    continue
+                # Legacy verified props may lack a threshold, but still have an
+                # independently matched line. Research props require a threshold.
+                if research_only and not threshold:
+                    continue
+                availability = str(item.get("availability") or "")
+                if re.search(r"\b(?:out|doubtful|inactive|suspended|ir|pup|nfi)\b|injured reserve|physically unable", availability, re.I):
+                    continue
+                conditional = "questionable" in availability.casefold()
+                risk = str(item.get("risk_factors") or "")
+                weather_risk = "adverse outdoor forecast" in risk.casefold()
+                confidence = _shortlist_number(item.get("confidence"))
+                if confidence is not None and not 1 <= confidence <= 10:
+                    confidence = None
+                local_rank = _shortlist_number(item.get("rank"))
+                rank_tiebreak = -local_rank if local_rank is not None and local_rank >= 1 else -999
+                quality = str(item.get("data_quality") or ("Sportsbook quote verified" if not research_only else "Limited — historical only"))
+                quality_score = {"Strong": 3, "Moderate": 2, "Limited": 1}.get(quality, 0)
+                probability = None
+                historical = ""
+                if research_only:
+                    source = str(item.get("research_source") or "")
+                    hits = _shortlist_number(item.get("historical_hits"))
+                    sample = _shortlist_number(item.get("historical_sample"))
+                    if (
+                        not source.startswith(("https://", "http://"))
+                        or hits is None or sample is None or not hits.is_integer()
+                        or not sample.is_integer() or not 0 <= hits <= sample or sample < 1
+                    ):
+                        continue
+                    hits, sample = int(hits), int(sample)
+                    historical = f"{hits}/{sample} recent ({100 * hits / sample:.1f}% observed; not a prediction)"
+                    verification = "RESEARCH ONLY — NOT SPORTSBOOK VERIFIED"
+                    line = "NOT VERIFIED — model research threshold only" if not td else "NOT VERIFIED — no anytime-TD price"
+                    origin = {"ai_ranked": "AI-ranked research", "workbook_research": "Historical research (saved workbook)"}.get(
+                        item.get("research_origin"), "Independent research")
+                    # Give priority to non-conditional candidates and then to
+                    # the strongest sample-size-aware observed outcomes.
+                    score = (0, not conditional, _historical_shortlist_score(hits, sample),
+                             not weather_risk, confidence or 0, quality_score, sample, rank_tiebreak)
+                else:
+                    source = str(item.get("market_source") or "")
+                    line = str(item.get("market_line") or "")
+                    probability = _shortlist_number(item.get("estimated_td_probability" if td else "estimated_hit_probability"))
+                    # TD verification sets timestamped quote metadata rather
+                    # than market_quote_verified in existing cache versions.
+                    verified = (
+                        (td and item.get("market_quote_verified") is not False
+                         and bool(item.get("market_retrieved_at")))
+                        or (not td and item.get("market_quote_verified") is True)
+                    )
+                    if (
+                        not verified or not source.startswith(("https://", "http://"))
+                        or not line or "NOT VERIFIED" in line.upper()
+                        or probability is None or not 0 <= probability <= 100
+                    ):
+                        continue
+                    verification = "Sportsbook quote verified"
+                    if analysis.get("cache_reused"):
+                        verification += " — cached; refresh price"
+                    origin = "Model estimate"
+                    score = (1, not conditional, probability, not weather_risk,
+                             confidence or 0, quality_score, 0, rank_tiebreak)
+                normalized = re.sub(r"[^a-z0-9]", "", player.casefold())
+                bet_key = ("anytime_td" if td or re.fullmatch(r"anytime\s+(?:touchdown|td)", description, re.I)
+                           else re.sub(r"\s+", " ", description.casefold()).strip())
+                candidates.append({
+                    "matchup": matchup, "game_date": game_date,
+                    "market_type": "Anytime Touchdown" if bet_key == "anytime_td" else "Player Prop",
+                    "player_or_team": player, "bet_description": description,
+                    "market_line": line, "play_threshold": threshold,
+                    "probability": probability, "historical_results": historical,
+                    "average_per_game": str(item.get("average_per_game") or ""),
+                    "confidence": confidence, "quality": quality,
+                    "verification": verification, "origin": origin, "source": source,
+                    "rationale": item.get("rationale" if td else "statistical_rationale", ""),
+                    "risk_factors": risk, "_score": score,
+                    "_key": (game.get("event_id") or (matchup, game_date), normalized, bet_key),
+                })
+    candidates.sort(key=lambda item: item["_score"], reverse=True)
+    result = []
+    seen = set()
+    for item in candidates:
+        if len(result) >= max(0, limit):
+            break
+        if item["_key"] in seen:
+            continue
+        seen.add(item.pop("_key"))
+        item.pop("_score")
+        item["rank"] = len(result) + 1
+        result.append(item)
     return result
 
 
@@ -734,49 +822,59 @@ def _write_best_overall_sheet(workbook: Workbook, games: list[dict], analyses: l
     sheet = workbook.create_sheet("Best Overall Bets")
     sheet.sheet_view.showGridLines = False
     navy = PatternFill("solid", fgColor="17365D")
-    sheet.merge_cells("A1:M1")
+    sheet.merge_cells("A1:Q1")
     sheet["A1"] = "BEST OVERALL BETS — WEEKLY SHORTLIST"
     sheet["A1"].font = Font(bold=True, size=15, color="FFFFFF")
     sheet["A1"].fill = navy
     sheet["A1"].alignment = Alignment(horizontal="center")
-    sheet.merge_cells("A2:M2")
+    sheet.merge_cells("A2:Q2")
     sheet["A2"] = (
-        "Top recommendations across the selected games and all supported bet types. "
-        "Ranked by model confidence, estimated hit probability and data quality—not guaranteed ROI. "
-        "Confirm current prices before betting."
+        "Up to 10 eligible pregame player props or anytime-TD candidates. Verified quotes: ranked by model hit estimate, "
+        "with confidence/data quality as tie-breakers. Research ideas: ranked by a conservative sample-size-aware "
+        "historical hit-frequency score (not a predicted probability). Questionable availability lowers priority; "
+        "weather risk and within-matchup rank break ties. Verified candidates precede research ideas if both exist. "
+        "No price or return is implied for unverified ideas; confirm current lines and availability."
     )
     sheet["A2"].alignment = Alignment(wrap_text=True, vertical="top")
-    sheet.row_dimensions[2].height = 32
+    sheet.row_dimensions[2].height = 42
     headers = [
         "Rank", "Matchup", "Game Date (ET)", "Bet Type", "Player / Team",
-        "Recommended Bet", "Sportsbook Line", "Model Threshold",
-        "Estimated Hit %", "Confidence", "Verification", "Statistical Rationale",
-        "Risk Factors",
+        "Recommended Bet / Research Idea", "Sportsbook Line", "Model Threshold",
+        "Model Estimated Hit %", "Historical Results (Not a Forecast)", "Season / Recent Avg/G",
+        "Confidence", "Verification", "Ranking Basis", "Statistical Rationale", "Risk Factors", "Evidence Source",
     ]
     for col, header in enumerate(headers, 1):
         _style_header(sheet.cell(4, col, header))
+    sheet.row_dimensions[4].height = 32
     picks = _best_overall_bets(games, analyses, limit=10)
     if not picks:
-        sheet.merge_cells("A5:M5")
-        sheet["A5"] = "No qualifying recommendations were returned for the selected games."
+        sheet.merge_cells("A5:Q5")
+        sheet["A5"] = "No eligible, evidence-backed pregame recommendations were returned. No unsupported rows were substituted."
         sheet["A5"].alignment = Alignment(wrap_text=True)
     for row_num, pick in enumerate(picks, 5):
         values = [
             pick["rank"], pick["matchup"], pick["game_date"], pick["market_type"],
             pick["player_or_team"], pick["bet_description"], pick["market_line"],
-            pick["play_threshold"], pick["probability"], pick["confidence"],
-            pick["verification"], pick["rationale"], pick["risk_factors"],
+            pick["play_threshold"], pick["probability"] if pick["probability"] is not None else "Not estimated",
+            pick["historical_results"], pick["average_per_game"], pick["confidence"],
+            pick["verification"], pick["origin"], pick["rationale"], pick["risk_factors"], "View source",
         ]
         for col, value in enumerate(values, 1):
             cell = sheet.cell(row_num, col, value)
             cell.alignment = Alignment(vertical="top", wrap_text=True)
-        sheet.cell(row_num, 9).number_format = '0.0"%"'
-    widths = [8, 22, 30, 28, 24, 22, 18, 16, 48, 34, 16]
+            if row_num % 2 == 0:
+                cell.fill = PatternFill("solid", fgColor="F1F5FA")
+        if pick["probability"] is not None:
+            sheet.cell(row_num, 9).number_format = '0.0"%"'
+        sheet.cell(row_num, 17).hyperlink = pick["source"]
+        sheet.cell(row_num, 17).style = "Hyperlink"
+        sheet.row_dimensions[row_num].height = 88
+    widths = [8, 30, 24, 22, 23, 34, 35, 23, 22, 33, 28, 13, 32, 24, 52, 48, 18]
     for col, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
-    sheet.freeze_panes = "A5"
+    sheet.freeze_panes = "C5"
     if picks:
-        sheet.auto_filter.ref = f"A4:M{4 + len(picks)}"
+        sheet.auto_filter.ref = f"A4:Q{4 + len(picks)}"
 
 
 def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object) -> Path:

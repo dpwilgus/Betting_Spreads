@@ -185,12 +185,35 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
                         self.assertIn("NOT VERIFIED", row[4])
                         self.assertIn("not a prediction", row[6])
                         self.assertIn("season", row[3])
+                shortlist = workbook["Best Overall Bets"]
+                self.assertEqual(shortlist.max_row, 14)
+                for index, row in enumerate(shortlist.iter_rows(min_row=5, max_row=14), 1):
+                    self.assertEqual(row[0].value, index)
+                    self.assertEqual(row[8].value, "Not estimated")
+                    self.assertIn("not a prediction", row[9].value)
+                    self.assertIn("NOT SPORTSBOOK VERIFIED", row[12].value)
+                    self.assertTrue(row[16].hyperlink.target.startswith("https://"))
                 self.assertEqual(len(list((Path(directory) / "analysis_cache").glob("*.research-only.json"))), 16)
                 log = (Path(directory) / "Betting_Spreads.log").read_text()
                 self.assertIn("Research prop coverage: 16/16", log)
                 self.assertIn("Research TD coverage: 16/16", log)
                 self.assertIn("Complete research coverage: 16/16", log)
                 self.assertIn("AI analysis completed for 0 of 16", log)
+                from rebuild_shortlist import rebuild_shortlist
+                original = Path(directory) / "NFL_Weekly_Matchups.xlsx"
+                before = original.read_bytes()
+                rebuilt = Path(directory) / "NFL_Weekly_Matchups_Shortlist.xlsx"
+                self.assertEqual(rebuild_shortlist(original, rebuilt), 10)
+                self.assertEqual(original.read_bytes(), before)
+                replay = load_workbook(rebuilt)
+                try:
+                    self.assertEqual(replay["Best Overall Bets"].max_row, 14)
+                    self.assertIn("Historical research (saved workbook)", replay["Best Overall Bets"]["N5"].value)
+                finally:
+                    replay.close()
+                with self.assertRaises(ValueError):
+                    rebuild_shortlist(original, original)
+
             finally:
                 workbook.close()
 
