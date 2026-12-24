@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import certifi
+from game_weather import preserve_game_info
 
 HEADERS = {"User-Agent": "Betting-Spreads/3.0 (independent NFL research)"}
 
@@ -256,15 +257,7 @@ def _compact_header(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _compact_game_info(data: dict[str, Any]) -> dict[str, Any]:
-    info = data.get("gameInfo", {})
-    result = {}
-    venue = info.get("venue")
-    weather = info.get("weather")
-    if venue:
-        result["venue"] = _compact_tree(venue)
-    if weather:
-        result["weather"] = _compact_tree(weather)
-    return result
+    return preserve_game_info(data.get("gameInfo", {}))
 
 
 def _compact_pickcenter(data: dict[str, Any], retrieved_at: str) -> list[dict[str, Any]]:
@@ -889,7 +882,7 @@ def _compact_player_gamelog(
         ),
         "WR": (
             "receivingTargets", "receptions", "receivingYards", "receivingTouchdowns",
-            "rushingAttempts", "rushingYards", "longReception",
+            "rushingAttempts", "rushingYards", "rushingTouchdowns", "longReception",
         ),
         "TE": (
             "receivingTargets", "receptions", "receivingYards", "receivingTouchdowns",
@@ -1413,6 +1406,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     confirmed_starting_qbs: dict[str, str] = {}
     confirmed_starting_qb_dates: dict[str, str] = {}
     verified_game_markets: list[dict[str, Any]] = []
+    game_info: dict[str, Any] = {}
     team_statistics: dict[str, Any] = {}
     team_recent_results: dict[str, list[dict[str, Any]]] = {}
     team_ats_records: dict[str, list[dict[str, str]]] = {}
@@ -1449,6 +1443,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                 season_year = int(season_candidate)
             except (TypeError, ValueError):
                 season_year = datetime.now(timezone.utc).year
+            game_info = _compact_game_info(data)
             compact = _compact_summary(data, retrieved_at)
             verified_game_markets = _compact_pickcenter(data, retrieved_at)
             sections.extend([
@@ -2143,6 +2138,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
         "selected_player_candidates": selected_player_candidates,
         "roster_quarterbacks_by_team": roster_quarterbacks_by_team,
         "confirmed_starting_qbs": confirmed_starting_qbs,
+        "game_info": game_info,
         "team_statistics": team_statistics,
         "team_recent_results": team_recent_results,
         "team_ats_records": team_ats_records,

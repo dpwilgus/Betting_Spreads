@@ -1,7 +1,7 @@
 import unittest
 import io
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import sportsbook_odds
@@ -189,7 +189,8 @@ class OddsApiMarketTests(unittest.TestCase):
         ]
         with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
              patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
-             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=1), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=100), \
+             patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 0), \
              patch.object(sportsbook_odds, "_save_quota_state"), \
              patch.object(sportsbook_odds, "_save_cache"), \
              patch.object(sportsbook_odds, "_request_json", side_effect=responses) as request:
@@ -212,6 +213,42 @@ class OddsApiMarketTests(unittest.TestCase):
             len([quote for quote in result["quotes"] if quote["market_type"] == "player"]),
             1,
         )
+
+    def test_reserve_check_after_market_discovery_avoids_odds_request(self):
+        game = {
+            "event_id": "event-after-discovery-reserve",
+            "Away Team": "Seattle Seahawks",
+            "Home Team": "Philadelphia Eagles",
+            "event_start_utc": "2026-12-19T22:00:00Z",
+        }
+        events = [{
+            "id": "event-after-discovery-reserve",
+            "away_team": "Seattle Seahawks",
+            "home_team": "Philadelphia Eagles",
+            "commence_time": "2026-12-19T22:00:00Z",
+        }]
+        discovery = {"bookmakers": [{
+            "key": "draftkings",
+            "markets": [{"key": "h2h"}, {"key": "player_pass_yds"}],
+        }]}
+        responses = [
+            (events, {}),
+            (discovery, {
+                "x-requests-remaining": "16",
+                "x-requests-used": "84",
+                "x-requests-last": "1",
+            }),
+        ]
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", side_effect=[30, 16]), \
+             patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 15), \
+             patch.object(sportsbook_odds, "_save_quota_state"), \
+             patch.object(sportsbook_odds, "_request_json", side_effect=responses) as request:
+            result = sportsbook_odds.fetch_event_quotes(game, ("h2h", "player_pass_yds"))
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(result["status"], "reserve_protected")
+        self.assertEqual(result["usage"]["requests_remaining"], 16)
 
     def test_quote_summary_combines_sides_and_uses_best_book_price(self):
         quotes = [
@@ -273,6 +310,104 @@ class OddsApiMarketTests(unittest.TestCase):
         finally:
             sportsbook_odds.reset_odds_api_run_state()
 
+
+    def test_preflight_exhaustion_never_starts_events_request(self):
+        sportsbook_odds.reset_odds_api_run_state()
+        def exhausted():
+            sportsbook_odds._ODDS_API_QUOTA_EXHAUSTED_REASON = "OUT_OF_USAGE_CREDITS"
+            return None
+        try:
+            with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+                 patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+                 patch.object(sportsbook_odds, "_known_remaining_credits", side_effect=exhausted), \
+                 patch.object(sportsbook_odds, "_request_json") as request:
+                result = sportsbook_odds.fetch_event_quotes({"event_id": "quota"})
+            self.assertEqual(result["status"], "quota_exhausted")
+            request.assert_not_called()
+        finally:
+            sportsbook_odds.reset_odds_api_run_state()
+
+    def test_unknown_balance_skips_paid_requests(self):
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=None), \
+             patch.object(sportsbook_odds, "_request_json") as request:
+            result = sportsbook_odds.fetch_event_quotes({"event_id": "unknown"})
+        self.assertEqual(result["status"], "balance_unavailable")
+        request.assert_not_called()
+
+    def test_reserve_protection_skips_odds_requests(self):
+        game = {
+            "event_id": "event-reserve",
+            "Away Team": "Seattle Seahawks",
+            "Home Team": "Philadelphia Eagles",
+            "event_start_utc": "2026-12-19T22:00:00Z",
+        }
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=12), \
+             patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 25), \
+             patch.object(sportsbook_odds, "_request_json") as request:
+            result = sportsbook_odds.fetch_event_quotes(game)
+        request.assert_not_called()
+        self.assertEqual(result["status"], "reserve_protected")
+        self.assertEqual(result["usage"]["requests_remaining"], 12)
+
+    def test_credit_preflight_uses_free_sports_endpoint_and_reads_headers(self):
+        headers = {
+            "x-requests-remaining": "375",
+            "x-requests-used": "125",
+            "x-requests-last": "0",
+        }
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_request_json", return_value=([], headers)) as request, \
+             patch.object(sportsbook_odds, "_save_quota_state") as save:
+            result = sportsbook_odds.get_credit_status(refresh=True)
+        request.assert_called_once_with("/sports/")
+        save.assert_called_once_with(headers)
+        self.assertEqual(result["status"], "live")
+        self.assertEqual(result["requests_remaining"], 375)
+        self.assertEqual(result["requests_used"], 125)
+
+    def test_quota_exhaustion_during_market_discovery_does_not_retry_odds_request(self):
+        game = {
+            "event_id": "event-discovery-quota",
+            "Away Team": "Seattle Seahawks",
+            "Home Team": "Philadelphia Eagles",
+            "event_start_utc": "2026-12-19T22:00:00Z",
+        }
+        events = [{
+            "id": "event-discovery-quota",
+            "away_team": "Seattle Seahawks",
+            "home_team": "Philadelphia Eagles",
+            "commence_time": "2026-12-19T22:00:00Z",
+        }]
+        sportsbook_odds.reset_odds_api_run_state()
+        calls = []
+
+        def request(path, params=None):
+            calls.append(path)
+            if path.endswith("/events"):
+                return events, {}
+            sportsbook_odds._ODDS_API_QUOTA_EXHAUSTED_REASON = (
+                "The Odds API usage quota is exhausted (OUT_OF_USAGE_CREDITS)."
+            )
+            raise RuntimeError("OUT_OF_USAGE_CREDITS")
+
+        try:
+            with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+                 patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+                 patch.object(sportsbook_odds, "_known_remaining_credits", return_value=100), \
+                 patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 0), \
+                 patch.object(sportsbook_odds, "_save_quota_state"), \
+                 patch.object(sportsbook_odds, "_request_json", side_effect=request):
+                result = sportsbook_odds.fetch_event_quotes(game)
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(calls[1].endswith("/markets"))
+            self.assertEqual(result["status"], "quota_exhausted")
+        finally:
+            sportsbook_odds.reset_odds_api_run_state()
+
     def test_event_matching_uses_both_teams(self):
         game = {
             "Away Team": "Green Bay Packers",
@@ -292,6 +427,63 @@ class OddsApiMarketTests(unittest.TestCase):
         }]
         match = sportsbook_odds._find_event(game, events)
         self.assertEqual(match["id"], "event-1")
+
+
+    def test_live_preflight_balance_survives_quota_state_persistence_failure(self):
+        headers = {
+            "x-requests-remaining": "17",
+            "x-requests-used": "83",
+            "x-requests-last": "0",
+        }
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_request_json", return_value=([], headers)), \
+             patch.object(sportsbook_odds, "_save_quota_state", side_effect=OSError("read-only")):
+            result = sportsbook_odds.get_credit_status(refresh=True)
+        self.assertEqual(result["status"], "live")
+        self.assertEqual(result["requests_remaining"], 17)
+        self.assertIn("persistence_warning", result)
+
+    def test_stale_in_memory_balance_forces_a_fresh_preflight(self):
+        original = sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS
+        original_at = sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS_AT
+        try:
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS = 99
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS_AT = (
+                datetime.now(timezone.utc) - timedelta(hours=2)
+            )
+            with patch.object(sportsbook_odds, "_load_quota_state", return_value={}), \
+                 patch.object(sportsbook_odds, "get_credit_status",
+                              return_value={"status": "live", "requests_remaining": 17}) as refresh:
+                self.assertEqual(sportsbook_odds._known_remaining_credits(), 17)
+            refresh.assert_called_once_with(refresh=True)
+        finally:
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS = original
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS_AT = original_at
+
+    def test_latest_events_balance_blocks_paid_market_discovery(self):
+        game = {
+            "event_id": "event-latest-balance",
+            "Away Team": "Seattle Seahawks",
+            "Home Team": "Philadelphia Eagles",
+            "event_start_utc": "2026-12-19T22:00:00Z",
+        }
+        events = [{
+            "id": "event-latest-balance",
+            "away_team": "Seattle Seahawks",
+            "home_team": "Philadelphia Eagles",
+            "commence_time": "2026-12-19T22:00:00Z",
+        }]
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+             patch.object(sportsbook_odds, "_known_remaining_credits", return_value=100), \
+             patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 25), \
+             patch.object(sportsbook_odds, "_save_quota_state"), \
+             patch.object(sportsbook_odds, "_request_json",
+                          return_value=(events, {"x-requests-remaining": "25"})) as request:
+            result = sportsbook_odds.fetch_event_quotes(game)
+        request.assert_called_once()
+        self.assertEqual(result["status"], "reserve_protected")
+        self.assertEqual(result["usage"]["x-requests-remaining"], "25")
 
 
 if __name__ == "__main__":
@@ -314,3 +506,25 @@ class OddsApiKeyPromptTests(unittest.TestCase):
             self.assertTrue(sportsbook_odds.ensure_api_key_configured(use_gui=False))
         prompt.assert_not_called()
 
+
+
+class QuotaPersistenceFailureTests(unittest.TestCase):
+    def test_live_balance_is_retained_when_quota_state_write_fails(self):
+        original = sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS
+        original_at = sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS_AT
+        try:
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS = None
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS_AT = None
+            with patch.object(sportsbook_odds, "_quota_state_path", return_value=__import__("pathlib").Path("/quota-state-test.json")), \
+                 patch.object(sportsbook_odds.Path, "mkdir", side_effect=OSError("read-only filesystem")):
+                with self.assertRaisesRegex(OSError, "read-only"):
+                    sportsbook_odds._save_quota_state({
+                        "x-requests-remaining": "17",
+                        "x-requests-used": "83",
+                        "x-requests-last": "1",
+                    })
+            with patch.object(sportsbook_odds, "_load_quota_state", return_value={}):
+                self.assertEqual(sportsbook_odds._known_remaining_credits(), 17)
+        finally:
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS = original
+            sportsbook_odds._LAST_KNOWN_REMAINING_CREDITS_AT = original_at

@@ -10,6 +10,9 @@ from typing import Any
 from ai_providers import generate_json_ensemble
 from live_research import collect_game_research
 from prop_averages import attach_per_game_averages
+from research_props import evidence_rows, historical_picks, historical_touchdown_candidates
+from game_level_stats import build_statistical_game_analysis
+from game_weather import game_weather_context, prop_weather_risk
 
 MAX_RESEARCH_PROMPT_CHARS = 24000
 
@@ -1301,6 +1304,18 @@ def _filter_injury_impacts(
     return gaps
 
 
+def _research_prop_direction_is_consistent(pick: dict[str, Any]) -> bool:
+    """Reject research ideas whose description and threshold recommend opposite sides."""
+    description = str(pick.get("bet_description") or "")
+    threshold = str(pick.get("play_threshold") or "")
+    side_pattern = re.compile(r"\b(over|under)\b", re.IGNORECASE)
+    description_sides = {m.group(1).casefold() for m in side_pattern.finditer(description)}
+    threshold_sides = {m.group(1).casefold() for m in side_pattern.finditer(threshold)}
+    if len(description_sides) > 1 or len(threshold_sides) > 1:
+        return False
+    return not (description_sides and threshold_sides and description_sides != threshold_sides)
+
+
 def _expected_market_key(description: str) -> str | None:
     text = description.casefold()
     if any(term in text for term in ("first touchdown", "first td")):
@@ -2228,11 +2243,235 @@ def _merge_provider_analyses(
     return data, primary_name
 
 
+def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> dict[str, Any]:
+    """Build evidence-backed output first; AI may rank, but cannot erase or invent it."""
+    teams = (str(game["Away Team"]), str(game["Home Team"]))
+    original = str(research.get("research_text") or "")
+    usage = _research_player_usage(original)
+    averages = _build_player_research_summary(usage, research.get("selected_player_candidates", {}))
+    rows = evidence_rows(research, usage, teams)
+    weather = game_weather_context(game, research)
+    stats = build_statistical_game_analysis(game, {**research, "verified_sportsbook_game_markets": []})
+    provided = {"picks": historical_picks(rows, [], target=len(rows)),
+                "touchdown_scorers": historical_touchdown_candidates(rows)}
+    injury_gaps = _apply_independent_injury_statuses(provided, research.get("injury_statuses", []))
+    prop_gaps = _filter_player_props_by_usage(provided, usage)
+    prop_pool = provided["picks"]
+    td_pool = provided["touchdown_scorers"]
+    # Prefer less weather-sensitive research ideas in confirmed severe outdoor
+    # conditions; do not reverse a side or manufacture a numeric adjustment.
+    def weather_sensitive(pick):
+        return (weather.get("adverse") and pick.get("side") == "Over" and
+                pick.get("market_key") in {"player_pass_yds", "player_pass_completions",
+                                          "player_reception_yds", "player_receptions"})
+    prop_pool.sort(key=lambda pick: (bool(weather_sensitive(pick)),
+                                   pick.get("availability") == "Questionable"))
+    for item in prop_pool + td_pool:
+        risk = prop_weather_risk(weather, item.get("market_key", ""), item.get("side", ""))
+        if risk:
+            item["risk_factors"] += " " + risk
+
+    scoring = []
+    for team in stats["teams"]:
+        bits = []
+        for key, label in (("season_points_for_per_game", "season PPG"),
+                           ("season_points_allowed_per_game", "season PA/G"),
+                           ("last5_points_for_per_game", "last-five PPG"),
+                           ("last5_points_allowed_per_game", "last-five PA/G")):
+            value = team.get(key)
+            if value is not None:
+                bits.append(f"{value:.1f} {label}")
+        if bits:
+            scoring.append(f"{team['team']}: " + ", ".join(bits) + ".")
+    leaders = []
+    for team in teams:
+        team_pick = next((p for p in prop_pool if p["team"] == team), None)
+        if team_pick:
+            leaders.append(f"{team_pick['player_or_team']} — {team_pick['average_per_game']}.")
+        else:
+            leaders.append(f"{team}: no eligible sourced player-prop record.")
+    away, home = stats["projected_away_points"], stats["projected_home_points"]
+    summary = f"{teams[0]} at {teams[1]}. " + " ".join(scoring)
+    if away is not None and home is not None:
+        summary += f" Historical scoring baseline: {teams[0]} {away:g}, {teams[1]} {home:g} (not a predicted result)."
+    else:
+        summary += " Team scoring data incomplete; no complete score projection."
+    summary += " Player usage: " + " ".join(leaders)
+    if away is None or home is None:
+        script = "Game script uncertain; evaluate observed player workload without assuming a lead or deficit."
+    elif abs(away - home) >= 4:
+        leader, trailer = teams if away > home else teams[::-1]
+        script = f"If the scoring baseline holds, {leader} may play with a lead while {trailer} may need more passing volume. Actual game script can differ."
+    else:
+        script = "The historical scoring baseline is relatively close; neutral-script workload may remain important for both teams."
+    if weather.get("adverse"):
+        script += " Adverse outdoor weather adds uncertainty to passing, receiving and scoring; see the weather section."
+    elif weather.get("exposure") in {"open_sides", "retractable_unknown"}:
+        script += " Weather influence depends on actual field/roof exposure."
+
+    # Small ID-only contract drastically cuts token use and avoids hallucinated
+    # lines, unsupported probabilities, and oversized provider responses.
+    instructions = (
+        "You are an evidence-first NFL player-prop research analyst. Rank supplied candidates only. "
+        "Return JSON only: {\"picks\":[\"P1\",\"P2\",\"P3\"],"
+        "\"touchdown_scorers\":[\"T1\",\"T2\",\"T3\"]}. Up to three distinct IDs per list. "
+        "Do not generate odds, probabilities, player names, or other fields."
+    )
+    prefix = (f"Analyze {teams[0]} at {teams[1]}. Odds API is explicitly disabled. "
+              "Review both teams. Every option is an unverified research suggestion; a model threshold is historical, not a sportsbook line. "
+              "Prioritize stable workload, scoring role, availability and matchup/weather risk. "
+              "For TD candidates prioritize documented scoring over volume-only watches.\n"
+              + summary + "\n" + script + "\n" + weather.get("implications", "") + "\n")
+    # Alternate teams in the prop list and TD list before applying the cap.
+    def shortlist(pool):
+        groups = [[p for p in pool if p.get("team") == team] for team in teams]
+        return [p for i in range(max(map(len, groups), default=0)) for group in groups
+                if i < len(group) for p in [group[i]]][:8]
+
+    offered = {}
+    lines = []
+    # Alternate P/T records so a tight budget cannot starve either section.
+    # Exclude volume-only TD watches from AI consideration when three actual
+    # scorers are supported; otherwise include them as conditional research ideas.
+    positive_td = [p for p in td_pool if p["scoring_evidence"]["season_total"] > 0]
+    prop_short = shortlist(prop_pool)
+    td_short = shortlist(positive_td if len(positive_td) >= 3 else td_pool)
+    for i in range(max(len(prop_short), len(td_short))):
+        for tag, pool in (("P", prop_short), ("T", td_short)):
+            if i >= len(pool):
+                continue
+            item = pool[i]
+            identifier = f"{tag}{i+1}"
+            line = json.dumps({
+                "id": identifier, "team": item["team"],
+                "player": item.get("player_or_team") or item.get("player"),
+                "market": item.get("bet_description", "Anytime TD"),
+                "average": item["average_per_game"],
+                "observed": f"{item['historical_hits']}/{item['historical_sample']}",
+                "status": item.get("availability", "Not confirmed"),
+                "note": (item.get("statistical_rationale") or item.get("rationale") or "")[:165],
+            }, ensure_ascii=False, separators=(",", ":"))
+            if len(prefix) + len(instructions) + sum(len(v) + 1 for v in lines) + len(line) + 1 > 6500:
+                continue
+            lines.append(line)
+            offered[identifier] = item
+    prompt = prefix + "\n".join(lines)
+    provider_results, failures, configured = [], [], []
+    if offered and research.get("ai_enabled", True):
+        try:
+            provider_results, failures, configured = generate_json_ensemble(
+                instructions, prompt, allow_key_prompt=False, compact_research=True,
+                prompt_factory=lambda _provider: (instructions, prompt),
+            )
+        except RuntimeError as exc:
+            failures = [str(exc)]
+    # Count votes only for IDs actually included in the prompt. Even malformed
+    # lists/unknown IDs cannot prevent the evidence-first fallback from filling.
+    def select(tag, pool, field):
+        votes = {}
+        for response, _ in provider_results:
+            values = response.get(field, []) if isinstance(response, dict) else []
+            if not isinstance(values, list):
+                continue
+            seen_ids = set()
+            for rank, identifier in enumerate(values[:3]):
+                if not isinstance(identifier, str) or not identifier.startswith(tag) or identifier not in offered:
+                    continue
+                if identifier in seen_ids:
+                    continue
+                seen_ids.add(identifier)
+                votes[identifier] = votes.get(identifier, 0) + 3 - rank
+        selected = []
+        for identifier in sorted(votes, key=votes.get, reverse=True):
+            item = offered[identifier].copy()
+            item["research_origin"] = "ai_ranked"
+            selected.append(item)
+        selected = selected[:3]
+        name_field = "player_or_team" if tag == "P" else "player"
+        seen = {_normalize_name(p[name_field]) for p in selected}
+        for p in pool:
+            if len(selected) >= 3:
+                break
+            if _normalize_name(p[name_field]) not in seen:
+                selected.append(p.copy())
+                seen.add(_normalize_name(p[name_field]))
+        for rank, item in enumerate(selected, 1):
+            item["rank"] = rank
+            item["market_line"] = "NOT VERIFIED — research-only suggestion; no sportsbook quote requested"
+            item["market_quote_verified"] = False
+        return selected
+
+    picks = select("P", prop_pool, "picks")
+    scorers = select("T", td_pool, "touchdown_scorers")
+    gaps = ["RESEARCH-ONLY MODE: sportsbook odds not requested; historical observations are not predicted probabilities or live lines."]
+    if len(picks) < 3 or len(scorers) < 3:
+        gaps.append(f"QUALITY SHORTFALL: {len(picks)}/3 research props; {len(scorers)}/3 TD candidates. "
+                    f"Eligible distinct sourced players: {len(prop_pool)} prop, {len(td_pool)} TD. No unsupported suggestions substituted.")
+    if failures:
+        gaps.append("Optional AI ranking unavailable or partially failed; independent evidence retained.")
+    if weather["status"] not in {"forecast", "indoor"}:
+        gaps.append("Kickoff weather/exposure not verified; see weather section.")
+    # Preserve material independent injury designations rather than inventing a
+    # beneficiary or a numerical workload effect without evidence.
+    impacts = []
+    for report in research.get("injury_statuses", []):
+        player = str(report.get("player") or "")
+        status = str(report.get("status") or "")
+        evidence = usage.get(_normalize_name(player), {})
+        position = evidence.get("position") or report.get("position")
+        if position not in {"QB", "RB", "WR", "TE", "DE", "DT", "LB", "CB", "S"}:
+            continue
+        if not (_is_unavailable_status(status) or "questionable" in status.casefold()):
+            continue
+        if not evidence.get("games_available"):
+            continue
+        team = report.get("team") or next((t for t in teams if any(
+            _normalize_name(str(c.get("name") or "")) == _normalize_name(player)
+            for c in research.get("selected_player_candidates", {}).get(t, [])
+        )), "")
+        if team not in teams:
+            continue
+        impacts.append({"impact_type": "Injury designation", "injured_player": player,
+                        "team": team, "availability": status,
+                        "affected_player": "Role impact not quantified", "affected_team": team,
+                        "impact_direction": "Availability risk", "statistical_effect": "No replacement workload assumed",
+                        "prop_market": "Research only", "evidence": "Independent ESPN injury designation",
+                        "confidence": 6, "conditions": "Recheck final game-day status."})
+        if len(impacts) == 5:
+            break
+    used = [name for _, name in provider_results]
+    return {
+        "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
+        "research_based_picks": picks, "research_based_touchdown_scorers": scorers,
+        "injury_impact": impacts, "data_gaps": _prioritize_data_gaps(gaps + injury_gaps + prop_gaps, 5),
+        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 27,
+        "research_fallback_count": sum(p["research_origin"] == "historical_fallback" for p in picks),
+        "research_td_fallback_count": sum(p["research_origin"] == "historical_fallback" for p in scorers),
+        "research_eligible_players": len(prop_pool), "research_eligible_td_players": len(td_pool),
+        "player_research_summary": averages, "researched_player_evidence": usage,
+        "selected_player_candidates": research.get("selected_player_candidates", {}),
+        "team_statistics": research.get("team_statistics", {}),
+        "roster_quarterbacks_by_team": research.get("roster_quarterbacks_by_team", {}),
+        "confirmed_starting_qbs": research.get("confirmed_starting_qbs", {}),
+        "statistical_game_analysis": stats, "game_weather": weather,
+        "sources": list(research.get("sources", [])) + weather.get("sources", []),
+        "independent_research": original, "odds_api_status": research.get("odds_api_status", "disabled"),
+        "odds_api_usage": research.get("odds_api_usage", {}),
+        "ai_provider": " + ".join(used) if used else "Historical research only",
+        "ai_providers_used": used, "ai_providers_configured": configured,
+        "ai_provider_failures": failures, "ai_provider_consensus": len(used),
+        "research_mode": "research_only_no_sportsbook_odds",
+        "research_truncated_for_prompt": False, "research_compacted_for_prompt": True,
+        "research_prompt_characters": len(prompt) if offered and research.get("ai_enabled", True) else 0,
+    }
+
+
 def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -> dict[str, Any]:
     """Collect independent evidence, query every configured AI provider, and reconcile their picks."""
     research = research or collect_game_research(game)
+    if research.get("odds_api_enabled") is False:
+        return _analyze_research_only(game, research)
     base = Path(__file__).resolve().parent / "agents"
-    # Restore the fuller gold-standard analysis method and independent quality review.
     instructions = (
         (base / "NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
         + "\n\nQUALITY REVIEW CHECKLIST\n"
@@ -2268,11 +2507,10 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "must use percentage points from 0 to 100 (for example, 60 means 60%, not 0.60). "
         f"Only these teams: {team_names[0]} and {team_names[1]}. "
         "Target three ranked PLAYER PROPS when at least three exact, defensible, eligible quotes are supported; "
-        "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. " 
+        "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. "
         "Evaluate the full quoted candidate pool before ranking. "
         "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. "
-        "Do not return game-level bets, "
-        "moneylines, spreads, totals, model-only leans, or unverified props in this section. "
+        "Do not return game-level bets, moneylines, spreads, totals, model-only leans, or unverified props in this section. "
         "Return three anytime-touchdown candidates when three verified and eligible scorers are supported; "
         "if fewer qualify, return only those supported and disclose the shortfall. Select only players whose exact names "
         "also appear in a supplied verified player_anytime_td YES quote. Do not use a TD probability "
@@ -2401,20 +2639,15 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
                     "verified anytime-TD YES quote."
                 )
     provider_results, provider_failures, configured_provider_names = generate_json_ensemble(
-        instructions,
-        user_prefix,
-        validator=validator,
-        prompt_factory=prompts_for_provider,
+        instructions, user_prefix, validator=validator, prompt_factory=prompts_for_provider,
     )
-    data, primary_provider = _merge_provider_analyses(
-        provider_results, research.get("verified_player_prop_markets", [])
-    )
+    data, primary_provider = _merge_provider_analyses(provider_results, verified_quotes)
     claim_gaps = _remove_unsupported_league_rank_claims(data, original_research)
     used_provider_names = [name for _result, name in provider_results]
     provider_name = (
         used_provider_names[0]
         if len(used_provider_names) == 1
-        else "ensemble: " + " + ".join(used_provider_names)
+        else "ensemble: " + " + ".join(used_provider_names) if used_provider_names else "Historical research only"
     )
     used_prompt_metadata = [
         prompt_metadata[name] for name in used_provider_names if name in prompt_metadata
@@ -2439,7 +2672,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data, research.get("injury_statuses", []), research.get("rosters"),
         team_names, player_usage=player_usage, news_evidence_text=news_evidence_text
     )
-    market_gaps = _separate_unverified_player_props(data, research)
+    market_gaps = (
+        _separate_unverified_player_props(data, research)
+    )
     game_market_gaps = _filter_partial_period_game_picks(data)
     game_market_gaps.extend(_filter_game_level_picks(data, game, research, team_names))
     game_market_gaps.extend(_filter_free_tier_game_picks(data))
@@ -2451,6 +2686,9 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     if quality_gaps:
         existing_gaps = data.setdefault("data_gaps", [])
         existing_gaps.extend(quality_gaps[:max(0, 4 - len(existing_gaps))])
+    # Attach season/recent per-game evidence before research-only candidates are
+    # moved into their separate workbook collections.
+    attach_per_game_averages(data, player_usage, _expected_market_key)
     picks = [
         pick for pick in data.get("picks", [])
         if isinstance(pick, dict)
@@ -2464,7 +2702,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         pick["rank"] = rank
     data["picks"] = picks
     verified_td_count = len(data.get("touchdown_scorers", []))
-    if len(picks) < 3 or verified_td_count < 3:
+    if (len(picks) < 3 or verified_td_count < 3):
         data["analysis_quality_status"] = "DEGRADED"
         shortfall = (
             f"QUALITY SHORTFALL: {len(picks)}/3 verified player props and "
@@ -2478,9 +2716,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
     if len(picks) >= 3 and verified_td_count >= 3:
         data["analysis_quality_status"] = "COMPLETE"
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
-    attach_per_game_averages(data, player_usage, _expected_market_key)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 23
+    data["analysis_version"] = 25
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})

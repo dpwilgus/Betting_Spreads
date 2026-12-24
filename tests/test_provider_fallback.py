@@ -256,6 +256,22 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertNotIn("groq", skipped)
         self.assertEqual(call.call_count, 2)
 
+    def test_compact_research_retries_short_explicit_tpm_wait_once(self):
+        provider = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
+        rate_error = urllib.error.HTTPError(
+            "https://example.test", 429, "rate limit", {},
+            io.BytesIO(b"Rate limit reached on tokens per minute. Please try again in 3.25s.")
+        )
+        with patch("ai_providers.ensure_configured", return_value=[(provider, "key")]), \
+                patch("ai_providers._SKIP_PROVIDER_FOR_RUN", set()), \
+                patch("ai_providers._call_provider", side_effect=[rate_error, {"picks": ["P1"]}]) as call, \
+                patch("ai_providers.time.sleep") as sleep:
+            result, name = generate_json("system", "user", compact_research=True)
+        self.assertEqual(name, "groq")
+        self.assertEqual(result["picks"], ["P1"])
+        self.assertEqual(call.call_count, 2)
+        sleep.assert_called_once_with(3.75)
+
     def test_groq_tpm_error_falls_through_without_retrying_same_request(self):
         first = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
         rate_error = urllib.error.HTTPError(
