@@ -66,20 +66,30 @@ def _touchdown_profile(usage: dict, position: str) -> dict | None:
     # Use only consistently available categories and explicitly label partial
     # category coverage; never infer a TD from passingTouchdowns.
     stats_rows = [item.get("stats") or {} for item in recent]
-    score_keys = [key for key in scoring_keys if valid_stat(season, key) is not None]
+    score_keys = [key for key in scoring_keys if valid_stat(season, key) is not None
+                  and any(valid_stat(stats, key) is not None for stats in stats_rows)]
     if not score_keys:
         return None
     score_games = [
         sum(valid_stat(stats, key) for key in score_keys)
         for stats in stats_rows if all(valid_stat(stats, key) is not None for key in score_keys)
     ]
-    volume_keys = [key for key in opportunity_keys if valid_stat(season, key) is not None]
+    volume_keys = [key for key in opportunity_keys if valid_stat(season, key) is not None
+                   and any(valid_stat(stats, key) is not None for stats in stats_rows)]
     if not volume_keys:
         return None
     volume_games = [
         sum(valid_stat(stats, key) for key in volume_keys)
         for stats in stats_rows if all(valid_stat(stats, key) is not None for key in volume_keys)
     ]
+    if not score_games and len(score_keys) > 1:
+        score_keys = [score_keys[0]]
+        score_games = [valid_stat(stats, score_keys[0]) for stats in stats_rows
+                       if valid_stat(stats, score_keys[0]) is not None]
+    if not volume_games and len(volume_keys) > 1:
+        volume_keys = [volume_keys[0]]
+        volume_games = [valid_stat(stats, volume_keys[0]) for stats in stats_rows
+                        if valid_stat(stats, volume_keys[0]) is not None]
     if not score_games or not volume_games:
         return None
     total = sum(valid_stat(season, key) for key in score_keys)

@@ -166,7 +166,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     thin_gray = Side(style="thin", color="D9E1F2")
 
     sheet.merge_cells("A1:K1")
-    sheet["A1"] = f"{game['Away Team']} at {game['Home Team']} — AI Betting Analysis"
+    title = "Research-Only Matchup Analysis" if analysis.get("research_mode") == "research_only_no_sportsbook_odds" else "AI Betting Analysis"
+    sheet["A1"] = f"{game['Away Team']} at {game['Home Team']} — {title}"
     sheet["A1"].font = Font(bold=True, size=15, color="FFFFFF")
     sheet["A1"].fill = navy
     sheet["A1"].alignment = Alignment(horizontal="center")

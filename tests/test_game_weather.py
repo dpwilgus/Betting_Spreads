@@ -77,6 +77,17 @@ class TouchdownEvidenceTests(unittest.TestCase):
                  "recent": [{"stats": {"receivingTargets": 9}}] * 3}
         self.assertIsNone(_touchdown_profile(usage, "WR"))
 
+    def test_unreported_secondary_category_does_not_erase_documented_td_stats(self):
+        usage = {"games_available": 10,
+                 "season": {"receivingTargets": 80, "receivingTouchdowns": 5,
+                            "rushingAttempts": 0, "rushingTouchdowns": 0},
+                 "recent": [{"stats": {"receivingTargets": 8, "receivingTouchdowns": n}} for n in [1, 0, 2]]}
+        td = _touchdown_profile(usage, "WR")
+        self.assertEqual(td["recent_games_scored"], 2)
+        self.assertEqual(td["recent_sample"], 3)
+        self.assertTrue(td["partial_categories"])
+        self.assertEqual(td["scoring_categories"], ["receivingTouchdowns"])
+
     def test_scoring_counts_are_documented_categories(self):
         usage = {"games_available": 10,
                  "season": {"receivingTargets": 80, "receivingTouchdowns": 5},
