@@ -46,6 +46,7 @@ def _workbook_research_analysis(sheet):
             "historical_hits": hits, "historical_sample": sample, "confidence": row[7],
             "statistical_rationale": row[8], "risk_factors": row[9], "data_quality": row[10],
             "availability": "Questionable" if "questionable" in str(row[9]).casefold() else "Not confirmed",
+            "rest_risk": "starter-rest/workload risk" in str(row[9]).casefold(),
             "research_source": sources.get(str(row[1]).strip().casefold()),
             "research_origin": "workbook_research", "market_quote_verified": False,
             "ai_matchup_rationale": row[12] if len(row) > 12 and str(row[11] or "").startswith("AI") else "",
@@ -56,6 +57,7 @@ def _workbook_research_analysis(sheet):
         hits, sample = _observations(row[7])
         scorers.append({
             "rank": row[0], "player": row[1], "team": row[2], "availability": row[3],
+            "rest_risk": "starter-rest/workload risk" in str(row[10]).casefold(),
             "average_per_game": row[6], "historical_hits": hits, "historical_sample": sample,
             "confidence": row[8], "rationale": row[9], "risk_factors": row[10],
             "research_source": sources.get(str(row[1]).strip().casefold()),
@@ -77,7 +79,7 @@ def rebuild_shortlist(source: Path, output: Path) -> int:
             raise ValueError("Unsupported Weekly Matchups sheet layout.")
         games = [dict(zip(fields, row)) for row in weekly.iter_rows(min_row=5, max_col=5, values_only=True)
                  if row[1] and row[2]]
-        sheets = [s for s in workbook.worksheets if s.title not in {"Weekly Matchups", "Best Overall Bets"}]
+        sheets = [s for s in workbook.worksheets if s.title not in {"Weekly Matchups", "Best Overall Bets", "Historical Results"}]
         if not games or len(games) != len(sheets):
             raise ValueError("Could not match the weekly slate to the matchup sheets.")
         analyses = []

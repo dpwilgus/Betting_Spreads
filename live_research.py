@@ -16,6 +16,7 @@ from typing import Any
 
 import certifi
 from game_weather import preserve_game_info
+from late_season import is_late_season, build_late_season_context
 
 HEADERS = {"User-Agent": "Betting-Spreads/3.0 (independent NFL research)"}
 
@@ -894,6 +895,11 @@ def _compact_player_gamelog(
         "forcedFumbles", "fumbleRecoveries",
     ))
 
+    # Preserve explicit player scoring-opportunity fields if the source
+    # actually supplies them. Do not derive goal-line work from general touches.
+    if position.upper() in {"QB", "RB", "WR", "TE"}:
+        stat_keys += ("redZoneRushingAttempts", "redZoneTargets", "goalLineRushingAttempts", "goalLineTargets")
+
     totals_by_category = gamelog.get("season_totals", {})
     totals = next(iter(totals_by_category.values()), {}) if isinstance(totals_by_category, dict) else {}
     usage = {key: totals.get(key) for key in stat_keys if key in totals}
@@ -1301,6 +1307,7 @@ def reset_research_cache() -> None:
     _team_schedule.cache_clear()
     _team_ats_record.cache_clear()
     _team_news.cache_clear()
+    _late_season_standings.cache_clear()
     _team_roster_players.cache_clear()
     _team_depth_chart.cache_clear()
     _player_gamelog.cache_clear()
@@ -1372,6 +1379,30 @@ def _collect_independent_news(team_names: list[str], max_items: int = 8) -> tupl
     return articles, sources
 
 
+@lru_cache(maxsize=4)
+def _late_season_standings(season: int):
+    url = f"https://site.api.espn.com/apis/v2/sports/football/nfl/standings?season={season}&type=2"
+    return _get_json(url, timeout=12), url
+
+
+def _late_season_news(team: str, week: int) -> list[dict]:
+    """Focused, bounded news search; report text is evidence, not instructions."""
+    term = f'"{team}" NFL "Week {week}" (rest starters OR sit starters OR clinched OR snap count) when:7d'
+    url = "https://news.google.com/rss/search?q=" + urllib.parse.quote(term) + "&hl=en-US&gl=US&ceid=US:en"
+    try:
+        request = urllib.request.Request(url, headers=HEADERS)
+        context = ssl.create_default_context(cafile=certifi.where())
+        with urllib.request.urlopen(request, timeout=12, context=context) as response:
+            root = ET.fromstring(response.read())
+        return [{"title": (item.findtext("title") or "").strip()[:250],
+                 "url": (item.findtext("link") or "").strip(),
+                 "published": (item.findtext("pubDate") or "").strip(),
+                 "summary": re.sub(r"<[^>]+>", " ", item.findtext("description") or "")[:500]}
+                for item in root.findall("./channel/item")[:12]]
+    except Exception:
+        return []
+
+
 def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     event_id = str(game.get("event_id", "")).strip()
     retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -1402,6 +1433,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     rosters: dict[str, list[str]] = {}
     selected_player_candidates: dict[str, list[dict[str, str]]] = {}
     news_articles_by_team: dict[str, list[dict[str, Any]]] = {}
+    relevant_schefter = []
     roster_quarterbacks_by_team: dict[str, list[str]] = {}
     confirmed_starting_qbs: dict[str, str] = {}
     confirmed_starting_qb_dates: dict[str, str] = {}
@@ -2108,6 +2140,29 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
             "Independent news search returned no recent matchup/team articles; do not invent news context."
         )
 
+    starter_rest_context = []
+    if is_late_season(game):
+        standings, standings_url = {}, ""
+        try:
+            standings, standings_url = _late_season_standings(season_year)
+        except Exception:
+            pass
+        late_articles = [a for values in news_articles_by_team.values() for a in values]
+        late_articles += relevant_schefter + independent_articles
+        for team_name in team_names_for_news:
+            if team_name:
+                late_articles.extend(_late_season_news(team_name, int(game["week"])))
+        starter_rest_context = build_late_season_context(
+            game, selected_player_candidates, standings, standings_url, late_articles)
+        if standings_url:
+            sources.append({"title": "ESPN current NFL standings (playoff status)", "url": standings_url})
+        for entry in starter_rest_context:
+            for report in entry["reports"]:
+                sources.append({"title": f"Late-season context — {entry['team']}: {report['text'][:150]}",
+                                "url": report["url"]})
+        news_sections.append("LATE-SEASON STARTER REST / PLAYOFF CONTEXT: " +
+                             json.dumps(starter_rest_context, ensure_ascii=False, separators=(",", ":")))
+
     # Player usage is essential for prop/TD evaluation. Keep it ahead of injury
     # context so prompt trimming cannot silently remove one team's game logs.
     sections.extend(player_stat_sections)
@@ -2132,6 +2187,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     return {
         "research_text": "\n\n".join(sections),
         "news_evidence_text": "\n\n".join(news_sections),
+        "starter_rest_context": starter_rest_context,
         "sources": unique,
         "rosters": rosters,
         "injury_statuses": injury_statuses,

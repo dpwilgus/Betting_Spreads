@@ -109,6 +109,14 @@ def _touchdown_profile(usage: dict, position: str) -> dict | None:
     if not eligible:
         return None
     sample = len(score_games)
+    scoring_opportunities = {}
+    opportunity_fields = ("redZoneRushingAttempts", "redZoneTargets", "goalLineRushingAttempts", "goalLineTargets")
+    for key in opportunity_fields:
+        if position == "QB" and key.endswith("Targets"):
+            continue
+        values = _stats(usage, key)
+        if values and values[0] >= 0 and all(v >= 0 for v in values[1]):
+            scoring_opportunities[key] = [values[0], round(sum(values[1])/len(values[1]), 2)]
     return {
         "season_total": total, "season_rate": round(total / games, 3),
         "recent_values": score_games, "recent_games_scored": sum(value > 0 for value in score_games),
@@ -116,11 +124,14 @@ def _touchdown_profile(usage: dict, position: str) -> dict | None:
         "recent_opportunities": round(recent_volume, 2),
         "scoring_categories": score_keys, "opportunity_categories": volume_keys,
         "partial_categories": len(score_keys) < len(scoring_keys),
+        "scoring_opportunities": scoring_opportunities,
     }
 
 
 def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str]) -> list[dict]:
     """Select sourced current candidates with meaningful season and recent usage."""
+    from late_season import confirmed_rest, rest_risk
+    rest_context = research.get("starter_rest_context") or []
     sources = {}
     for source in research.get("sources") or []:
         title = str(source.get("title") or "")
@@ -148,6 +159,8 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
             key = name_key(player)
             usage = usage_by_player.get(key) or {}
             position = str(candidate.get("position") or "").upper()
+            if confirmed_rest(rest_context, team, player):
+                continue
             if not key or key not in sources or (roster and key not in roster):
                 continue
             if "not a prop candidate" in str(usage.get("research_reason") or "").casefold():
@@ -188,11 +201,12 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 "team": team, "player": player, "position": position,
                 "games": usage["games_available"], "availability": "; ".join(labels) or "No designation found; not confirmed active",
                 "markets": markets, "workload": workload_stats, "td": td,
-                "source": sources[key],
+                "source": sources[key], "rest_risk": rest_risk(rest_context, team, player),
                 "reason": str(candidate.get("research_reason") or "")[:180],
             })
         # Favor established, current workloads and retain deterministic order.
         rows.sort(key=lambda r: (
+            not r["rest_risk"],
             max((min(v[0], sum(v[1]) / 3) / next(m[3] for m in MARKETS.values() if m[2] == stat)
                 for stat, v in r["workload"].items()), default=0), number(r["games"]) or 0
         ), reverse=True)
@@ -259,6 +273,12 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
         used.add(name_key(row["player"]))
     return result
 
+def strong_td_form(profile: dict) -> bool:
+    """Positive recent scoring, or established season production despite a quiet stretch."""
+    return (profile.get("season_total", 0) > 0 and
+            (profile.get("recent_games_scored", 0) > 0 or profile.get("season_rate", 0) >= .5))
+
+
 def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
     """Rank independent current-season TD candidates, preserving observation counts."""
     ranked = []
@@ -276,11 +296,17 @@ def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
             "receiving" if profile["scoring_categories"] == ["receivingTouchdowns"] else "rushing + receiving")
         workload_label = "carries" if profile["opportunity_categories"] == ["rushingAttempts"] else (
             "targets" if profile["opportunity_categories"] == ["receivingTargets"] else "carries + targets")
-        risk = "Observed TDs are not a forecast; scoring variance and goal-line usage unverified."
+        scoring_opportunities = profile.get("scoring_opportunities") or {}
+        risk = "Observed TDs are not a forecast; scoring variance and goal-line usage unverified." if not scoring_opportunities else (
+            "Observed TDs and documented scoring-zone usage are not a forecast; game-day role can differ.")
+        zone_note = " ".join(f"{key}: {values[0]:g} season / {values[1]:g} last 3 per game."
+                             for key, values in scoring_opportunities.items())
         if profile["partial_categories"]:
             risk += " Only available scoring categories counted."
         if total == 0:
             risk += " Volume-only watch; no TD recorded in the documented category."
+        elif not hits:
+            risk += " No TD in the recent sample; season scoring evidence only."
         if "questionable" in row["availability"].casefold():
             risk = "Questionable: availability unconfirmed. " + risk
         model = {
@@ -292,7 +318,7 @@ def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
             "rationale": (
                 f"{total:g} documented {category_label} TDs in {row['games']} season games; "
                 f"scored in {hits}/{sample} recent games. {profile['season_opportunities']:.1f} season / "
-                f"{profile['recent_opportunities']:.1f} recent {workload_label}/game."
+                f"{profile['recent_opportunities']:.1f} recent {workload_label}/game." + (" " + zone_note if zone_note else "")
             ),
             "risk_factors": risk, "research_source": row["source"],
             "research_origin": "historical_fallback", "market_key": "player_anytime_td",
@@ -300,7 +326,7 @@ def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
         }
         # Positive scoring evidence outranks volume-only watches; prefer current
         # available roles over questionable designations, then production/usage.
-        score = (total > 0, "questionable" not in row["availability"].casefold(),
+        score = (total > 0, not row.get("rest_risk"), "questionable" not in row["availability"].casefold(), strong_td_form(profile),
                  rate * 3 + hits / sample + min(profile["recent_opportunities"], 20) * .03)
         ranked.append((score, model))
     ranked.sort(key=lambda pair: pair[0], reverse=True)

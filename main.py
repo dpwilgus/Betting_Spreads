@@ -25,7 +25,8 @@ from openpyxl.utils import get_column_letter
 from ai_analysis import analyze_game
 from research_matchup_ai import ORIGIN_LABELS
 from game_level_stats import build_statistical_game_analysis
-from live_research import collect_game_research, reset_research_cache
+from live_research import collect_game_research, reset_research_cache, _get_json
+from research_history import DB_NAME, record_pregame, settle_pending, history_rows, summarize
 from ai_providers import ensure_configured, get_provider_usage_stats, reset_provider_run_state
 from sportsbook_odds import (
     fetch_event_quotes, PASS1_MARKETS, PASS2_TD_MARKETS, SUPPLEMENTAL_PLAYER_MARKETS, GAME_MARKETS,
@@ -114,6 +115,8 @@ def extract_games(data: dict) -> tuple[list[dict], object, object]:
 
         games.append({
             "event_id": str(event.get("id", "")),
+            "week": week, "season": season,
+            "season_type": (data.get("season") or {}).get("type", 2),
             "event_start_utc": kickoff,
             "venue": competition.get("venue") or {},
             "weather": competition.get("weather") or event.get("weather") or {},
@@ -543,7 +546,32 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         else:
             sheet.row_dimensions[row_num].height = 78
 
+    rest_context = analysis.get("starter_rest_context") or []
     gap_row = injury_start + max(len(impacts), 1) + 4
+    if rest_context:
+        sheet.merge_cells(start_row=gap_row, start_column=1, end_row=gap_row, end_column=11)
+        heading = sheet.cell(gap_row, 1, "LATE-SEASON PLAYOFF / STARTER WORKLOAD CONTEXT")
+        heading.font, heading.fill = white_bold, navy
+        row_num = gap_row + 1
+        for entry in rest_context:
+            for report in entry.get("reports") or [None]:
+                sheet.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=11)
+                if report:
+                    text = f"{entry['team']} | {report['level'].replace('_', ' ').upper()} | {report.get('player') or 'Team'} | {report['text']}"
+                    if report.get("published"):
+                        text += f" | Published {report['published']}"
+                    cell = sheet.cell(row_num, 1, text)
+                    cell.hyperlink = report["url"]
+                    if report["level"] in {"workload_risk", "confirmed_rest"}:
+                        cell.fill = PatternFill("solid", fgColor="FFF2CC")
+                else:
+                    cell = sheet.cell(row_num, 1, f"{entry['team']}: {entry['status']}" +
+                                      (" Standings unavailable." if not entry.get("standings_checked") else ""))
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                sheet.row_dimensions[row_num].height = 42
+                row_num += 1
+        gap_row = row_num + 2
+
     sheet.cell(gap_row, 1, "DATA LIMITATIONS")
     sheet.cell(gap_row, 1).font = white_bold
     sheet.cell(gap_row, 1).fill = navy
@@ -771,7 +799,7 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
                 availability = str(item.get("availability") or "")
                 if re.search(r"\b(?:out|doubtful|inactive|suspended|ir|pup|nfi)\b|injured reserve|physically unable", availability, re.I):
                     continue
-                conditional = "questionable" in availability.casefold()
+                conditional = "questionable" in availability.casefold() or bool(item.get("rest_risk") or item.get("availability_contingency"))
                 risk = str(item.get("risk_factors") or "")
                 weather_risk = "adverse outdoor forecast" in risk.casefold()
                 confidence = _shortlist_number(item.get("confidence"))
@@ -797,7 +825,7 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
                     historical = f"{hits}/{sample} recent ({100 * hits / sample:.1f}% observed; not a prediction)"
                     verification = "RESEARCH ONLY — NOT SPORTSBOOK VERIFIED"
                     if conditional:
-                        verification += " — CONDITIONAL: confirm active"
+                        verification += " — CONDITIONAL: confirm active/expected workload"
                     line = "NOT VERIFIED — model research threshold only" if not td else "NOT VERIFIED — no anytime-TD price"
                     origin = {**ORIGIN_LABELS, "ai_ranked": "AI-ranked research", "workbook_research": "Historical research (saved workbook)"}.get(
                         item.get("research_origin"), "Independent research")
@@ -924,7 +952,59 @@ def _write_best_overall_sheet(workbook: Workbook, games: list[dict], analyses: l
         sheet.auto_filter.ref = f"A4:Q{4 + len(picks)}"
 
 
-def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object) -> Path:
+def _write_history_sheet(workbook: Workbook, rows: list[dict], standalone: bool = False) -> None:
+    sheet = workbook.active if standalone else workbook.create_sheet("Historical Results")
+    sheet.title = "Historical Results"
+    sheet.sheet_view.showGridLines = False
+    sheet.append(["RESEARCH RESULTS — FROZEN PREGAME THRESHOLDS"])
+    sheet.merge_cells("A1:K1")
+    sheet["A1"].font = Font(bold=True, size=15, color="FFFFFF")
+    sheet["A1"].fill = PatternFill("solid", fgColor="17365D")
+    sheet.append(["Observed threshold hit rate = hits / (hits + misses), not a sportsbook win rate, profit, or forecast. "
+                  "Pushes, voids, pending, unresolved and conditional-role reviews are excluded. "
+                  "Paired baseline is frozen from the same AI run; standalone baseline is reported separately."])
+    sheet.merge_cells("A2:K3")
+    sheet["A2"].alignment = Alignment(wrap_text=True, vertical="top")
+    sheet.row_dimensions[2].height = 42
+    sheet.append(["Strategy", "Analysis version", "Market", "Hits", "Misses", "Pushes", "Voids",
+                  "Conditional review", "Unresolved", "Pending", "Observed hit rate"])
+    for cell in sheet[4]:
+        _style_header(cell)
+    summary = summarize(rows)
+    for values in summary:
+        sheet.append(values)
+        sheet.cell(sheet.max_row, 11).number_format = "0.0%"
+    if not summary:
+        sheet.append(["No pregame snapshots recorded yet. Results will populate after eligible games finish."])
+        sheet.merge_cells(start_row=5, start_column=1, end_row=5, end_column=11)
+    sheet.append([])
+    sheet.append(["FROZEN SELECTIONS AND FINAL RESULTS"])
+    sheet.append(["Season", "Week", "Matchup", "Kickoff UTC", "Captured UTC", "Version", "Strategy",
+                  "Rank", "Player", "Research selection", "Observed stat", "Result", "Conditional",
+                  "Origin", "Research evidence", "Final result evidence", "Last graded UTC"])
+    for cell in sheet[sheet.max_row]:
+        _style_header(cell)
+    for row in rows:
+        sheet.append([row["season"], row["week"], row["matchup"], row["kickoff"], row["captured"],
+                      row["version"], row["strategy"], row["rank"], row["player"], row["description"],
+                      row["actual"], row["outcome"], "Yes" if row["conditional"] else "No",
+                      row["origin"], "View research", "View final boxscore" if row["result_source"] else "",
+                      row["graded_at"] or ""])
+        sheet.cell(sheet.max_row, 15).hyperlink = row["source"]
+        sheet.cell(sheet.max_row, 15).style = "Hyperlink"
+        if row["result_source"]:
+            sheet.cell(sheet.max_row, 16).hyperlink = row["result_source"]
+            sheet.cell(sheet.max_row, 16).style = "Hyperlink"
+    for row in sheet.iter_rows(min_row=5):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+    for col, width in enumerate([25, 16, 38, 28, 28, 14, 22, 18, 24, 36, 19, 26, 14, 28, 18, 20, 28], 1):
+        sheet.column_dimensions[get_column_letter(col)].width = width
+    sheet.freeze_panes = "A5"
+
+
+def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object,
+                   history: list[dict] | None = None) -> Path:
     output = application_directory() / "NFL_Weekly_Matchups.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -961,6 +1041,8 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     for game, analysis in zip(games, analyses):
         _write_matchup_sheet(workbook, game, analysis, used)
 
+    if history is not None:
+        _write_history_sheet(workbook, history)
     _write_best_overall_sheet(workbook, games, analyses)
     workbook.save(output)
     return output
@@ -1213,6 +1295,16 @@ def main() -> int:
     reset_research_cache()
     log_path = application_directory() / "Betting_Spreads.log"
     try:
+        if "--history-only" in sys.argv[1:]:
+            db = application_directory() / DB_NAME
+            settled, errors = settle_pending(db, _get_json)
+            rows = history_rows(db)
+            output = application_directory() / "NFL_Research_History.xlsx"
+            workbook = Workbook()
+            _write_history_sheet(workbook, rows, standalone=True)
+            workbook.save(output)
+            print(f"Research history: {len(rows)} frozen selections; {settled} newly graded; {errors} result requests failed.\nSaved to: {output}\nNo AI or Odds API requests made.")
+            return 0
         reuse_cache = "--reuse-cache" in sys.argv[1:]
         refresh_incomplete = "--refresh-incomplete" in sys.argv[1:]
         selected_week = requested_week(sys.argv[1:])
@@ -1259,6 +1351,9 @@ def main() -> int:
             print("Odds API credit monitor could not refresh live balance: " + str(odds_preflight.get("message", "unknown")), flush=True)
         analyses = []
         failures = []
+        history_db = application_directory() / DB_NAME if not use_odds_api else None
+        recorded = 0
+        history_warning = ""
         progress_window = ProgressWindow(len(games))
         try:
             for index, game in enumerate(games, 1):
@@ -1322,6 +1417,11 @@ def main() -> int:
                         )
                         _save_cached_analysis(game, analysis)
                     analyses.append(analysis)
+                    if history_db is not None and not analysis.get("cache_reused"):
+                        try:
+                            recorded += record_pregame(history_db, game, analysis, season, week)
+                        except Exception as history_exc:
+                            history_warning = f"History snapshot unavailable: {history_exc}"
                 except Exception as exc:
                     failures.append(f"{matchup}: {exc}")
                     fallback_analysis = {
@@ -1348,7 +1448,15 @@ def main() -> int:
         finally:
             progress_window.close()
 
-        output = write_workbook(games, analyses, season, week)
+        history = None
+        settled = history_errors = 0
+        if history_db is not None:
+            try:
+                settled, history_errors = settle_pending(history_db, _get_json)
+                history = history_rows(history_db)
+            except Exception as history_exc:
+                history_warning = f"History refresh unavailable: {history_exc}"
+        output = write_workbook(games, analyses, season, week, history=history)
         success_count = (len(games) - len(failures) if use_odds_api else
                          sum(bool(a.get("ai_providers_used")) for a in analyses))
         message = (
@@ -1362,6 +1470,12 @@ def main() -> int:
             + f"\nSaved to:\n{output}"
         )
         if not use_odds_api:
+            if history is not None:
+                message += (f"\n\nHistorical tracker: {recorded} new frozen pregame selections; "
+                            f"{settled} newly graded; {len(history)} total selections; {history_errors} result requests failed."
+                            " Paired AI/baseline results are separate from standalone no-AI results.")
+            if history_warning:
+                message += "\n" + history_warning
             pregame = [(game, analysis) for game, analysis in zip(games, analyses)
                        if not game_is_no_longer_pregame(game)]
             covered = sum(len(a.get("research_based_picks") or []) >= 3 for _, a in pregame)
@@ -1372,9 +1486,16 @@ def main() -> int:
                         f" ({fallback_games} received historical fallback ideas)."
                         f"\nResearch TD coverage: {td_covered}/{len(pregame)} pregame matchups with 3 TD candidates."
                         f"\nComplete research coverage: {complete}/{len(pregame)} pregame matchups.")
+            rest_entries = [entry for _, a in pregame for entry in a.get("starter_rest_context", [])]
+            if rest_entries:
+                confirmed_rest_count = sum(r["level"] == "confirmed_rest" for e in rest_entries for r in e["reports"])
+                workload_risk_count = sum(r["level"] == "workload_risk" for e in rest_entries for r in e["reports"])
+                message += (f"\nLate-season review: {len(rest_entries)//2} pregame matchups checked; "
+                            f"{confirmed_rest_count} named nonparticipation reports; {workload_risk_count} workload-risk reports. "
+                            "Clinching a playoff berth alone does not imply rest.")
             conditional_count = sum(a.get("research_availability_contingencies", 0) for _, a in pregame)
             if conditional_count:
-                message += (f"\nAvailability contingencies: {conditional_count} questionable player/market selections marked conditional; "
+                message += (f"\nAvailability contingencies: {conditional_count} questionable or rest-risk player/market selections marked conditional; "
                             "eligible separate reserves or an explicit no-reserve warning are listed in the workbook.")
             comparisons = [a["research_ai_comparison"] for _, a in pregame
                            if a.get("research_ai_comparison", {}).get("enabled")]
@@ -1384,7 +1505,8 @@ def main() -> int:
                     "props_novel", "props_baseline_overlap", "props_matchup_context_selected", "td_submitted", "td_validated",
                     "td_rejected", "td_ai_selected", "td_baseline_overlap", "td_matchup_context_selected",
                     "offered_prop_options", "offered_alternative_options", "offered_new_market_options", "offered_context_prop_options",
-                    "offered_td_options", "novel_market_count", "novel_threshold_count", "invalid_factor_references")}
+                    "offered_td_options", "offered_context_td_options", "td_prop_player_overlap", "td_zero_recent_selected",
+                    "novel_market_count", "novel_threshold_count", "invalid_factor_references")}
                 message += (f"\nAI matchup discovery: {totals['props_validated']}/{totals['props_submitted']} submitted props validated; "
                             f"{totals['props_ai_selected']} selected, {totals['props_novel']} new market/threshold ideas; "
                             f"{totals['novel_market_count']} new player markets, {totals['novel_threshold_count']} alternate thresholds; "
@@ -1399,6 +1521,9 @@ def main() -> int:
                             f"{totals['offered_context_prop_options']} with applicable matchup factors; "
                             f"{totals['offered_td_options']} TD options; invalid optional factor references omitted: "
                             f"{totals['invalid_factor_references']}.")
+                message += (f"\nIndependent TD audit: {totals['offered_context_td_options']}/{totals['offered_td_options']} offered with matchup context; "
+                            f"{totals['td_prop_player_overlap']} TD selections also appear in player props; "
+                            f"{totals['td_zero_recent_selected']} TD selections with zero recent scoring games.")
                 reasons = {}
                 for comparison in comparisons:
                     for reason, count in comparison.get("rejection_reasons", {}).items():

@@ -1,7 +1,8 @@
 """Regression checks for constrained AI matchup factors and alternate thresholds."""
 import unittest
 
-from research_matchup_ai import _context, _factor_evidence, _new_prop
+from research_matchup_ai import _context, _factor_evidence, _new_prop, add_availability_contingencies
+from research_props import _touchdown_profile, strong_td_form
 
 
 class ResearchMatchupEvidenceTests(unittest.TestCase):
@@ -77,3 +78,28 @@ class ResearchMatchupEvidenceTests(unittest.TestCase):
         self.assertIsNone(_factor_evidence(["S"], self.row, "rey", "Over", facts))
         self.assertIsNone(_factor_evidence(["S"], {**self.row, "td": {**self.row["td"], "season_total": 0}}, "td", "Over", facts))
         self.assertIsNone(_factor_evidence(["U", "made-up"], self.row, "rey", "Over", facts))
+
+    def test_explicit_scoring_zone_usage_only_when_sourced(self):
+        usage = {"games_available": 10, "season": {"receivingTouchdowns": 4, "receivingTargets": 70, "redZoneTargets": 12},
+                 "recent": [{"stats": {"receivingTouchdowns": 1, "receivingTargets": 8, "redZoneTargets": 2}} for _ in range(3)]}
+        profile = _touchdown_profile(usage, "WR")
+        self.assertEqual(profile["scoring_opportunities"], {"redZoneTargets": [1.2, 2.0]})
+        row = {**self.row, "td": profile}
+        self.assertIn("redZoneTargets 1.2 season / 2 recent", _factor_evidence(["Z"], row, "td", "Over", {})[0])
+        self.assertIsNone(_factor_evidence(["Z"], row, "rey", "Over", {}))
+        usage["recent"][0]["stats"].pop("redZoneTargets")
+        profile = _touchdown_profile(usage, "WR")
+        self.assertEqual(profile["scoring_opportunities"], {})
+        self.assertIsNone(_factor_evidence(["Z"], {**self.row, "td": profile}, "td", "Over", {}))
+
+    def test_weak_td_reserve_is_not_forced(self):
+        subject = {**self.row, "availability": "Questionable"}
+        reserve = {**self.row, "player": "Reserve Receiver", "availability": "No designation found; not confirmed active"}
+        scorer = {"player": subject["player"], "team": subject["team"], "availability": "Questionable",
+                  "market_key": "player_anytime_td", "risk_factors": ""}
+        low_form = {"player": reserve["player"], "team": reserve["team"], "availability": "No injury designation found",
+                    "market_key": "player_anytime_td", "scoring_evidence": {"season_total": 2, "season_rate": .2, "recent_games_scored": 0}}
+        self.assertFalse(strong_td_form(low_form["scoring_evidence"]))
+        impacts = add_availability_contingencies([], [scorer], [subject, reserve], [low_form], lambda p: True, {})
+        self.assertIsNone(scorer["availability_contingency"]["reserve"])
+        self.assertIn("No eligible unused", impacts[0]["affected_player"])

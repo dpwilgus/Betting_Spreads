@@ -12,6 +12,7 @@ from live_research import collect_game_research
 from prop_averages import attach_per_game_averages
 from research_props import evidence_rows, historical_picks, historical_touchdown_candidates
 from research_matchup_ai import prepare_prompt, reconcile, add_availability_contingencies
+from late_season import rest_reports
 from game_level_stats import build_statistical_game_analysis
 from game_weather import game_weather_context, prop_weather_risk
 
@@ -2266,13 +2267,25 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
     prop_gaps = _filter_player_props_by_usage(provided, usage)
     prop_pool = provided["picks"]
     td_pool = provided["touchdown_scorers"]
+    rest_context = research.get("starter_rest_context") or []
+    def annotate_rest(item):
+        player = item.get("player") or item.get("player_or_team")
+        reports = [r for r in rest_reports(rest_context, item["team"], player) if r["level"] == "workload_risk"]
+        if reports:
+            item["rest_risk"] = True
+            item["rest_sources"] = [r["url"] for r in reports]
+            if "starter-rest/workload risk" not in str(item.get("risk_factors", "")).casefold():
+                item["risk_factors"] = "Starter-rest/workload risk: " + " ".join(r["text"] for r in reports) + ". " + str(item.get("risk_factors", ""))
+        return item
+    for item in prop_pool + td_pool:
+        annotate_rest(item)
     # Prefer less weather-sensitive research ideas in confirmed severe outdoor
     # conditions; do not reverse a side or manufacture a numeric adjustment.
     def weather_sensitive(pick):
         return (weather.get("adverse") and pick.get("side") == "Over" and
                 pick.get("market_key") in {"player_pass_yds", "player_pass_completions",
                                           "player_reception_yds", "player_receptions"})
-    prop_pool.sort(key=lambda pick: (bool(weather_sensitive(pick)),
+    prop_pool.sort(key=lambda pick: (bool(pick.get("rest_risk")), bool(weather_sensitive(pick)),
                                    pick.get("availability") == "Questionable"))
     for item in prop_pool + td_pool:
         risk = prop_weather_risk(weather, item.get("market_key", ""), item.get("side", ""))
@@ -2337,6 +2350,17 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
 
     picks, scorers, comparison = reconcile(
         provider_results, offered, facts, prop_pool, td_pool, research, weather, validate_prop)
+    for item in picks + scorers:
+        annotate_rest(item)
+    # Save the same deterministic baseline used for comparison, before the
+    # model made any selection. This does not require a separate API run.
+    baseline_picks, baseline_scorers, _ = reconcile(
+        [], offered, facts, prop_pool, td_pool, research, weather, validate_prop)
+    comparison["td_prop_player_overlap"] = len({_normalize_name(p["player_or_team"]) for p in picks} &
+                                               {_normalize_name(p["player"]) for p in scorers})
+    comparison["td_zero_recent_selected"] = sum(not p["historical_hits"] for p in scorers)
+    if rest_context:
+        script += " Late-season playoff/starter-rest context reviewed; reported workload changes can invalidate a normal game script."
     gaps = ["RESEARCH-ONLY MODE: sportsbook odds not requested; historical observations are not predicted probabilities or live lines."]
     if len(picks) < 3 or len(scorers) < 3:
         gaps.append(f"QUALITY SHORTFALL: {len(picks)}/3 research props; {len(scorers)}/3 TD candidates. "
@@ -2384,7 +2408,9 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
         "research_based_picks": picks, "research_based_touchdown_scorers": scorers,
         "injury_impact": impacts, "data_gaps": _prioritize_data_gaps(gaps + injury_gaps + prop_gaps, 5),
-        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 30,
+        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 31,
+        "starter_rest_context": rest_context,
+        "research_baseline_picks": baseline_picks, "research_baseline_touchdown_scorers": baseline_scorers,
         "research_availability_contingencies": sum(bool(p.get("availability_contingency")) for p in picks + scorers),
         "research_ai_comparison": comparison,
         "research_fallback_count": sum(p["research_origin"] == "historical_fallback" for p in picks),
