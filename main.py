@@ -229,10 +229,11 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     if comparison and comparison.get("enabled"):
         sheet["A3"] = (str(sheet["A3"].value or "") +
                        f" | AI discoveries: {comparison['props_novel']}; "
+                       f"offered options: {comparison.get('offered_prop_options', 0)}; "
                        f"AI-selected props/TDs: {comparison['props_ai_selected']}/{comparison['td_ai_selected']}; "
                        f"matchup-context props/TDs: {comparison['props_matchup_context_selected']}/{comparison['td_matchup_context_selected']}; "
                        f"baseline overlap: {comparison['props_baseline_overlap']} props, {comparison['td_baseline_overlap']} TDs.")
-        sheet.row_dimensions[3].height = 58
+        sheet.row_dimensions[3].height = 72
     sheet["A3"].alignment = Alignment(wrap_text=True)
 
     sheet["A4"] = "MATCHUP SUMMARY"
@@ -1354,24 +1355,43 @@ def main() -> int:
             comparisons = [a["research_ai_comparison"] for _, a in pregame
                            if a.get("research_ai_comparison", {}).get("enabled")]
             if comparisons:
-                totals = {key: sum(c[key] for c in comparisons) for key in (
+                totals = {key: sum(c.get(key, 0) for c in comparisons) for key in (
                     "props_submitted", "props_validated", "props_rejected", "props_ai_selected",
                     "props_novel", "props_baseline_overlap", "props_matchup_context_selected", "td_submitted", "td_validated",
-                    "td_rejected", "td_ai_selected", "td_baseline_overlap", "td_matchup_context_selected")}
+                    "td_rejected", "td_ai_selected", "td_baseline_overlap", "td_matchup_context_selected",
+                    "offered_prop_options", "offered_alternative_options", "offered_new_market_options", "offered_context_prop_options",
+                    "offered_td_options", "novel_market_count", "novel_threshold_count", "invalid_factor_references")}
                 message += (f"\nAI matchup discovery: {totals['props_validated']}/{totals['props_submitted']} submitted props validated; "
                             f"{totals['props_ai_selected']} selected, {totals['props_novel']} new market/threshold ideas; "
+                            f"{totals['novel_market_count']} new player markets, {totals['novel_threshold_count']} alternate thresholds; "
                             f"{totals['props_matchup_context_selected']} with contextual factors; "
                             f"{totals['props_baseline_overlap']} final prop selections overlap with baseline. "
                             f"TDs: {totals['td_validated']}/{totals['td_submitted']} validated, "
                             f"{totals['td_ai_selected']} AI-selected, {totals['td_matchup_context_selected']} with contextual factors, "
                             f"{totals['td_baseline_overlap']} baseline overlap. "
                             "Agreement and novelty do not measure predictive accuracy.")
+                message += (f"\nAI option audit: {totals['offered_prop_options']} player-prop options; "
+                            f"{totals['offered_alternative_options']} alternatives ({totals['offered_new_market_options']} different player-market options), "
+                            f"{totals['offered_context_prop_options']} with applicable matchup factors; "
+                            f"{totals['offered_td_options']} TD options; invalid optional factor references omitted: "
+                            f"{totals['invalid_factor_references']}.")
+                reasons = {}
+                for comparison in comparisons:
+                    for reason, count in comparison.get("rejection_reasons", {}).items():
+                        reasons[reason] = reasons.get(reason, 0) + count
+                if reasons:
+                    message += "\nAI proposal rejections: " + "; ".join(f"{reason}={n}" for reason, n in sorted(reasons.items()))
             for game, analysis in pregame:
                 count = len(analysis.get("research_based_picks") or [])
                 td_count = len(analysis.get("research_based_touchdown_scorers") or [])
                 weather_status = (analysis.get("game_weather") or {}).get("status", "unavailable")
                 message += (f"\n  {game['Away Team']} at {game['Home Team']}: {count} research props; {td_count} TD candidates; weather: {weather_status}"
                             + (" — evidence/analysis shortfall" if count < 3 or td_count < 3 else ""))
+                comparison = analysis.get("research_ai_comparison", {})
+                if comparison.get("enabled"):
+                    message += (f"; offered/validated/selected/novel props: {comparison.get('offered_prop_options', 0)}/"
+                                f"{comparison.get('props_validated', 0)}/{comparison.get('props_ai_selected', 0)}/"
+                                f"{comparison.get('props_novel', 0)}; context props: {comparison.get('props_matchup_context_selected', 0)}")
         provider_usage = get_provider_usage_stats()
         usage_lines = []
         for provider_name, stats in sorted(provider_usage.items()):

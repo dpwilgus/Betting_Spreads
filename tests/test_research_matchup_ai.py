@@ -45,6 +45,30 @@ class ResearchMatchupEvidenceTests(unittest.TestCase):
         self.assertNotIn("W", _context({}, ("Away", "Home"), {}, {**weather, "exposure": "retractable_unknown"}))
         self.assertNotIn("W", _context({}, ("Away", "Home"), {}, {**weather, "sources": []}))
 
+    def test_prior_matchup_evidence_is_specific_and_not_cherry_picked(self):
+        row = {**self.row, "opponent": "Home", "prior_matchup": [
+            {"stats": {"receivingYards": 82, "receivingTouchdowns": 1}}
+        ]}
+        evidence = _factor_evidence(["M"], row, "rey", "Over", {}, 62.5)
+        self.assertIn("Prior sourced game(s) vs Home: 82 receiving yards", evidence[0])
+        self.assertEqual(evidence[1], [self.row["source"]])
+        self.assertIsNone(_factor_evidence(["M"], row, "rey", "Under", {}, 62.5))
+        self.assertIsNotNone(_factor_evidence(["M"], row, "td", "Over", {}))
+        row["prior_matchup"].append({"stats": {"receivingYards": 22, "receivingTouchdowns": 0}})
+        self.assertIsNone(_factor_evidence(["M"], row, "rey", "Over", {}, 62.5))
+        self.assertIsNone(_factor_evidence(["M"], row, "td", "Over", {}))
+
+    def test_generic_tackle_counts_do_not_create_rushing_or_receiving_context(self):
+        research = {"sources": [{"title": "ESPN statistics — Home", "url": "https://example.com/team"}],
+                    "team_statistics": {"Home": {"categories": {"defensive": [
+                        {"name": "tacklesForLoss", "value": "55"}, {"name": "sacks", "value": "37"},
+                    ]}}}}
+        facts = _context(research, ("Away", "Home"), {}, {})
+        self.assertEqual(len(facts), 1)
+        code = next(iter(facts))
+        self.assertIsNone(_factor_evidence([code], self.row, "td", "Over", facts))
+        self.assertIsNone(_factor_evidence([code], self.row, "rey", "Over", facts))
+
     def test_workload_and_game_script_are_direction_checked(self):
         facts = _context({}, ("Away", "Home"), {"projected_away_points": 20, "projected_home_points": 28}, {})
         self.assertIsNotNone(_factor_evidence(["U", "G"], self.row, "rey", "Over", facts))

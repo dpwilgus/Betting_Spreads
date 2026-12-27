@@ -2251,6 +2251,13 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
     usage = _research_player_usage(original)
     averages = _build_player_research_summary(usage, research.get("selected_player_candidates", {}))
     rows = evidence_rows(research, usage, teams)
+    # Same-opponent observations already present in the sourced game logs
+    # add matchup-specific evidence without a new data request.
+    for row in rows:
+        opponent = teams[1] if row["team"] == teams[0] else teams[0]
+        row["prior_matchup"] = [g for g in usage.get(_normalize_name(row["player"]), {}).get("recent", [])
+                                if isinstance(g, dict) and _normalize_name(str(g.get("opponent") or "")) == _normalize_name(opponent)]
+        row["opponent"] = opponent
     weather = game_weather_context(game, research)
     stats = build_statistical_game_analysis(game, {**research, "verified_sportsbook_game_markets": []})
     provided = {"picks": historical_picks(rows, [], target=len(rows)),
@@ -2310,8 +2317,14 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
     elif weather.get("exposure") in {"open_sides", "retractable_unknown"}:
         script += " Weather influence depends on actual field/roof exposure."
 
+    def validate_prop(item):
+        candidate = {"picks": [item], "touchdown_scorers": []}
+        _apply_independent_injury_statuses(candidate, research.get("injury_statuses", []))
+        _filter_player_props_by_usage(candidate, usage)
+        return bool(candidate["picks"])
+
     instructions, prompt, offered, facts = prepare_prompt(
-        rows, prop_pool, td_pool, research, teams, stats, weather)
+        rows, prop_pool, td_pool, research, teams, stats, weather, validate_prop)
     provider_results, failures, configured = [], [], []
     if offered and research.get("ai_enabled", True):
         try:
@@ -2321,12 +2334,6 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
             )
         except RuntimeError as exc:
             failures = [str(exc)]
-
-    def validate_prop(item):
-        candidate = {"picks": [item], "touchdown_scorers": []}
-        _apply_independent_injury_statuses(candidate, research.get("injury_statuses", []))
-        _filter_player_props_by_usage(candidate, usage)
-        return bool(candidate["picks"])
 
     picks, scorers, comparison = reconcile(
         provider_results, offered, facts, prop_pool, td_pool, research, weather, validate_prop)
@@ -2371,7 +2378,7 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
         "research_based_picks": picks, "research_based_touchdown_scorers": scorers,
         "injury_impact": impacts, "data_gaps": _prioritize_data_gaps(gaps + injury_gaps + prop_gaps, 5),
-        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 28,
+        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 29,
         "research_ai_comparison": comparison,
         "research_fallback_count": sum(p["research_origin"] == "historical_fallback" for p in picks),
         "research_td_fallback_count": sum(p["research_origin"] == "historical_fallback" for p in scorers),
