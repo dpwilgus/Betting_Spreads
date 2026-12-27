@@ -500,3 +500,148 @@ def reconcile(provider_results, offered, facts, prop_pool, td_pool, research, we
                         comparison["novel_market_count"] += 1
         results.append(selected)
     return results[0], results[1], comparison
+
+
+def add_availability_contingencies(picks, scorers, rows, td_pool, validate_prop, weather):
+    """Annotate selected questionable players with independently eligible reserves.
+
+    Reserves are not extra ranked recommendations, verified quotes, or estimates
+    of inherited workload. Only select a different, same-team player who is not
+    already selected in that section and does not have an unresolved designation.
+    """
+    by_player = {(row["team"], name_key(row["player"])): row for row in rows}
+    plans = {}
+
+    def clear_designation(item):
+        return str(item.get("availability") or "").casefold() in {
+            "no injury designation found", "available (espn injury feed)",
+        }
+
+    def safe_row(row):
+        # The structured collector excludes unavailable candidates. Also exclude
+        # injury-designated backups, even when they are not officially ruled out.
+        return str(row.get("availability") or "").casefold() in {
+            "no designation found; not confirmed active", "active", "available",
+        }
+
+    def family(market):
+        if market in {"player_reception_yds", "player_receptions"}:
+            return "receiving"
+        if market in {"player_rush_yds", "player_rush_attempts"}:
+            return "rushing"
+        return "passing"
+
+    def reserve_rank(subject, subject_row, candidate, candidate_row, td):
+        same_position = candidate_row["position"] == subject_row["position"]
+        if td:
+            same_role = same_position or {candidate_row["position"], subject_row["position"]} <= {"WR", "TE"}
+            exact_market = same_position
+            workload = candidate["scoring_evidence"]["recent_opportunities"]
+            scoring_rate = candidate["scoring_evidence"]["season_rate"]
+        else:
+            exact_market = candidate["market_key"] == subject["market_key"]
+            same_role = family(candidate["market_key"]) == family(subject["market_key"])
+            workload_key = MARKETS[candidate["market_key"]][2]
+            workload = sum(candidate_row["workload"][workload_key][1]) / 3
+            scoring_rate = 0
+        role_reason = ("potential replacement for" in candidate_row["reason"].casefold()
+                       and name_key(subject_row["player"]) in name_key(candidate_row["reason"]))
+        weather_risk = bool(prop_weather_risk(weather, candidate["market_key"], candidate.get("side", "")))
+        return (same_role, exact_market, role_reason, same_position, not weather_risk,
+                candidate["historical_hits"] / candidate["historical_sample"],
+                scoring_rate, workload, number(candidate_row["games"]) or 0)
+
+    for td, selected in ((False, picks), (True, scorers)):
+        name_field = "player" if td else "player_or_team"
+        chosen = {name_key(item[name_field]) for item in selected}
+        reserved = set()
+        for item in selected:
+            if "questionable" not in str(item.get("availability", "")).casefold():
+                continue
+            player, team = item[name_field], item["team"]
+            subject_key = (team, name_key(player))
+            row = by_player.get(subject_key)
+            possibilities = []
+            if row:
+                for candidate_row in rows:
+                    key = name_key(candidate_row["player"])
+                    if candidate_row["team"] != team or key in chosen or key in reserved or not safe_row(candidate_row):
+                        continue
+                    if td:
+                        # A reserve scorer must have demonstrated own offensive
+                        # scoring (not passing TDs or a volume-only watch).
+                        candidates = [p.copy() for p in td_pool if p["team"] == team and name_key(p["player"]) == key
+                                      and p["scoring_evidence"]["season_total"] > 0 and clear_designation(p)]
+                    else:
+                        candidates = []
+                        for code, option in _market_options(candidate_row, validate_prop):
+                            # Use the independent season-average half-point.
+                            # Do not create an extra AI threshold for a reserve.
+                            average = candidate_row["markets"][CODES[code]][0]
+                            if float(option["play_threshold"].split()[-1]) == math.floor(average) + .5 and clear_designation(option):
+                                candidates.append(option)
+                    for alternative in candidates:
+                        possibilities.append((reserve_rank(item, row, alternative, candidate_row, td), alternative, candidate_row))
+            backup = None
+            condition = "CONDITIONAL: only if active with expected workload. If out/inactive, discard."
+            if not td and item.get("side") == "Under":
+                condition += " An absent player is not an under hit."
+            if possibilities:
+                _, candidate, candidate_row = max(possibilities, key=lambda entry: entry[0])
+                reserved.add(name_key(candidate[name_field]))
+                description = "Anytime TD" if td else candidate["bet_description"]
+                backup = {
+                    "player": candidate[name_field], "team": candidate["team"],
+                    "market_key": candidate["market_key"], "description": description,
+                    "average_per_game": candidate["average_per_game"],
+                    "historical_hits": candidate["historical_hits"], "historical_sample": candidate["historical_sample"],
+                    "availability": candidate["availability"], "research_source": candidate["research_source"],
+                    "market_quote_verified": False, "position": candidate_row["position"],
+                }
+                note = (f"{condition} Reserve if out: {backup['player']} — {description} "
+                        f"({backup['historical_hits']}/{backup['historical_sample']} recent; unverified). "
+                        "Recheck reserve status/line; no workload transfer assumed.")
+            else:
+                note = condition + " No eligible unused same-team reserve; leave slot open or rerun after final status."
+            item["availability_contingency"] = {
+                "condition": condition, "reserve": backup, "note": note,
+            }
+            # Put the actionable warning first, so it is visible even in tight
+            # spreadsheet cells and in the weekly shortlist.
+            item["risk_factors"] = note + " " + str(item.get("risk_factors") or "")
+            group = plans.setdefault(subject_key, {"player": player, "team": team, "options": [], "related": set()})
+            group["options"].append((td, backup))
+            if row:
+                # A teammate already in the primary list may be relevant to a
+                # role change, but is never counted again as a reserve pick.
+                for existing in selected:
+                    prior = by_player.get((team, name_key(existing[name_field])))
+                    if existing is item or existing.get("team") != team or not prior or not clear_designation(existing):
+                        continue
+                    related = (prior["position"] == row["position"] or
+                               {prior["position"], row["position"]} <= {"WR", "TE"}) if td else (
+                               family(existing["market_key"]) == family(item["market_key"]))
+                    if related:
+                        group["related"].add(existing[name_field])
+
+    impacts = []
+    for group in plans.values():
+        alternatives = [backup for _, backup in group["options"] if backup]
+        names = ", ".join(dict.fromkeys(b["player"] for b in alternatives))
+        markets = "; ".join(f"{b['player']}: {b['description']}" if b else
+                            ("TD: no eligible reserve" if td else "Prop: no eligible reserve")
+                            for td, b in group["options"])
+        statistics = "; ".join(f"{b['player']}: {b['average_per_game']}; "
+                               f"{b['historical_hits']}/{b['historical_sample']} recent" for b in alternatives)
+        if group["related"]:
+            statistics = (statistics + "; " if statistics else "") + "Already selected: " + ", ".join(sorted(group["related"])) + " (review role separately)"
+        impacts.append({
+            "impact_type": "Conditional selection / injury reserve", "injured_player": group["player"],
+            "team": group["team"], "availability": "Questionable — final status pending",
+            "affected_player": names or "No eligible unused same-team reserve",
+            "affected_team": group["team"], "impact_direction": "If inactive, withdraw original selection",
+            "statistical_effect": statistics or "Insufficient supported reserve evidence",
+            "prop_market": markets, "evidence": "ESPN injury designation and independently sourced player game logs",
+            "confidence": 4, "conditions": "Original only if active with expected role. Reserve only if original is out and reserve is available; no inherited workload or live line assumed.",
+        })
+    return impacts

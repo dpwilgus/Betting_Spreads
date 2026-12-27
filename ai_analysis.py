@@ -11,7 +11,7 @@ from ai_providers import generate_json_ensemble
 from live_research import collect_game_research
 from prop_averages import attach_per_game_averages
 from research_props import evidence_rows, historical_picks, historical_touchdown_candidates
-from research_matchup_ai import prepare_prompt, reconcile
+from research_matchup_ai import prepare_prompt, reconcile, add_availability_contingencies
 from game_level_stats import build_statistical_game_analysis
 from game_weather import game_weather_context, prop_weather_risk
 
@@ -2347,9 +2347,15 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         gaps.append("Kickoff weather/exposure not verified; see weather section.")
     # Preserve material independent injury designations rather than inventing a
     # beneficiary or a numerical workload effect without evidence.
-    impacts = []
+    contingent_impacts = add_availability_contingencies(picks, scorers, rows, td_pool, validate_prop, weather)
+    impacts = contingent_impacts[:5]
+    contingent_names = {_normalize_name(impact["injured_player"]) for impact in contingent_impacts}
     for report in research.get("injury_statuses", []):
+        if len(impacts) >= 5:
+            break
         player = str(report.get("player") or "")
+        if _normalize_name(player) in contingent_names:
+            continue
         status = str(report.get("status") or "")
         evidence = usage.get(_normalize_name(player), {})
         position = evidence.get("position") or report.get("position")
@@ -2378,7 +2384,8 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
         "research_based_picks": picks, "research_based_touchdown_scorers": scorers,
         "injury_impact": impacts, "data_gaps": _prioritize_data_gaps(gaps + injury_gaps + prop_gaps, 5),
-        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 29,
+        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 30,
+        "research_availability_contingencies": sum(bool(p.get("availability_contingency")) for p in picks + scorers),
         "research_ai_comparison": comparison,
         "research_fallback_count": sum(p["research_origin"] == "historical_fallback" for p in picks),
         "research_td_fallback_count": sum(p["research_origin"] == "historical_fallback" for p in scorers),

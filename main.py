@@ -310,7 +310,11 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 cell.border = Border(bottom=thin_gray)
                 if row_num % 2 == 0:
                     cell.fill = light
-            sheet.row_dimensions[row_num].height = 112 if len(section_headers) > len(headers) else 82
+            if pick.get("availability_contingency"):
+                sheet.cell(row_num, 10).fill = PatternFill("solid", fgColor="FFF2CC")
+                sheet.row_dimensions[row_num].height = 185
+            else:
+                sheet.row_dimensions[row_num].height = 112 if len(section_headers) > len(headers) else 82
         return start_row + len(items) + 3
 
     first_pick_row = 12
@@ -481,7 +485,12 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             cell = sheet.cell(row=row_num, column=col, value=value)
             cell.alignment = Alignment(wrap_text=True, vertical="top")
             cell.border = Border(bottom=thin_gray)
-        sheet.row_dimensions[row_num].height = 112 if comparison else 85
+        if scorer.get("availability_contingency"):
+            for col in (4, 11):
+                sheet.cell(row_num, col).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.row_dimensions[row_num].height = 185
+        else:
+            sheet.row_dimensions[row_num].height = 112 if comparison else 85
 
     injury_start = research_td_start + max(len(research_scorers), 1) + 4
     impacts = analysis.get("injury_impact", [])
@@ -528,7 +537,11 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             cell.border = Border(bottom=thin_gray)
             if row_num % 2 == 0:
                 cell.fill = light
-        sheet.row_dimensions[row_num].height = 78
+        if impact.get("impact_type") == "Conditional selection / injury reserve":
+            sheet.cell(row_num, 3).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.row_dimensions[row_num].height = 205
+        else:
+            sheet.row_dimensions[row_num].height = 78
 
     gap_row = injury_start + max(len(impacts), 1) + 4
     sheet.cell(gap_row, 1, "DATA LIMITATIONS")
@@ -783,6 +796,8 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
                     hits, sample = int(hits), int(sample)
                     historical = f"{hits}/{sample} recent ({100 * hits / sample:.1f}% observed; not a prediction)"
                     verification = "RESEARCH ONLY — NOT SPORTSBOOK VERIFIED"
+                    if conditional:
+                        verification += " — CONDITIONAL: confirm active"
                     line = "NOT VERIFIED — model research threshold only" if not td else "NOT VERIFIED — no anytime-TD price"
                     origin = {**ORIGIN_LABELS, "ai_ranked": "AI-ranked research", "workbook_research": "Historical research (saved workbook)"}.get(
                         item.get("research_origin"), "Independent research")
@@ -827,7 +842,7 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
                     "verification": verification, "origin": origin, "source": source,
                     "rationale": (str(item.get("rationale" if td else "statistical_rationale") or "") +
                                   (" AI-selected context: " + item["ai_matchup_rationale"] if research_only and item.get("ai_matchup_rationale") else "")),
-                    "risk_factors": risk, "_score": score,
+                    "risk_factors": risk, "conditional_research": research_only and conditional, "_score": score,
                     "_key": (game.get("event_id") or (matchup, game_date), normalized, bet_key),
                 })
     candidates.sort(key=lambda item: item["_score"], reverse=True)
@@ -895,7 +910,12 @@ def _write_best_overall_sheet(workbook: Workbook, games: list[dict], analyses: l
             sheet.cell(row_num, 9).number_format = '0.0"%"'
         sheet.cell(row_num, 17).hyperlink = pick["source"]
         sheet.cell(row_num, 17).style = "Hyperlink"
-        sheet.row_dimensions[row_num].height = 145 if "AI-selected context:" in pick["rationale"] else 88
+        if pick.get("conditional_research"):
+            sheet.cell(row_num, 13).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.cell(row_num, 16).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.row_dimensions[row_num].height = 185
+        else:
+            sheet.row_dimensions[row_num].height = 145 if "AI-selected context:" in pick["rationale"] else 88
     widths = [8, 30, 24, 22, 23, 34, 35, 23, 22, 33, 28, 13, 32, 24, 52, 48, 18]
     for col, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
@@ -1352,6 +1372,10 @@ def main() -> int:
                         f" ({fallback_games} received historical fallback ideas)."
                         f"\nResearch TD coverage: {td_covered}/{len(pregame)} pregame matchups with 3 TD candidates."
                         f"\nComplete research coverage: {complete}/{len(pregame)} pregame matchups.")
+            conditional_count = sum(a.get("research_availability_contingencies", 0) for _, a in pregame)
+            if conditional_count:
+                message += (f"\nAvailability contingencies: {conditional_count} questionable player/market selections marked conditional; "
+                            "eligible separate reserves or an explicit no-reserve warning are listed in the workbook.")
             comparisons = [a["research_ai_comparison"] for _, a in pregame
                            if a.get("research_ai_comparison", {}).get("enabled")]
             if comparisons:

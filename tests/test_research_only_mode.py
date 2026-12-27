@@ -338,6 +338,115 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
             self.assertIn("48 with contextual factors", log)
             self.assertIn("Complete research coverage: 16/16", log)
 
+    def test_questionable_star_has_conditional_prop_and_td_reserves_in_workbook(self):
+        away, home = GAME["Away Team"], GAME["Home Team"]
+        subject, already_selected, reserve = (f"{home} Receiver {i}" for i in (11, 10, 7))
+        for with_reserve in (True, False):
+            with self.subTest(with_reserve=with_reserve):
+                research = collector_fixture()
+                indices = {home: [11, 10, 9, 8] + ([7] if with_reserve else []), away: [10, 9]}
+                research["selected_player_candidates"] = {
+                    team: [c for c in research["selected_player_candidates"][team]
+                           if c["name"] in {f"{team} Receiver {i}" for i in indices[team]}]
+                    for team in indices
+                }
+                research["injury_statuses"] += [
+                    {"player": f"{home} Receiver {i}", "team": home, "position": "WR", "status": status}
+                    for i, status in ((11, "Questionable"), (9, "Questionable"), (8, "Out"))
+                ]
+                # An under remains conditional: no participation is not a win.
+                lines = research["research_text"].splitlines()
+                for i, line in enumerate(lines):
+                    if line.startswith("ESPN CURRENT-SEASON PLAYER GAME LOGS") and f'"player": "{subject}"' in line:
+                        marker = line.index(": [")
+                        records = json.loads(line[marker+2:])
+                        for j, game in enumerate(records[0]["usage_and_recent_stats"]["recent"]):
+                            game["stats"]["receivingYards"] = str(60 + j)
+                        lines[i] = line[:marker+2] + json.dumps(records)
+                research["research_text"] = "\n".join(lines)
+
+                def select(_instructions, _prefix, **kwargs):
+                    _, prompt = kwargs["prompt_factory"]("groq")
+                    rows = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id":')]
+                    chosen = [next(p for p in rows if p["player"] == name)
+                              for name in (subject, already_selected, f"{away} Receiver 10")]
+                    options = [next(o for o in p["o"] if o[1] == "rey" and o[2] == ("U" if i == 0 else "O"))
+                               for i, p in enumerate(chosen)]
+                    return [({"picks": [{"id": o[0], "factors": []} for o in options],
+                              "touchdown_scorers": [{"id": p["id"], "factors": ["S"]} for p in chosen]}, "groq")], [], ["groq"]
+
+                with patch.object(ai_analysis, "generate_json_ensemble", side_effect=select) as provider:
+                    result = ai_analysis.analyze_game(GAME, research)
+                provider.assert_called_once()
+                self.assertEqual(result["research_availability_contingencies"], 2)
+                self.assertEqual(result["picks"], [])
+                self.assertEqual(result["touchdown_scorers"], [])
+                for key, name_field in (("research_based_picks", "player_or_team"),
+                                        ("research_based_touchdown_scorers", "player")):
+                    selected = result[key]
+                    self.assertEqual(len(selected), 3)
+                    conditional = selected[0]
+                    self.assertEqual(conditional[name_field], subject)
+                    self.assertIn("If out/inactive, discard", conditional["risk_factors"])
+                    plan = conditional["availability_contingency"]
+                    if key == "research_based_picks":
+                        self.assertIn("An absent player is not an under hit", plan["note"])
+                    if with_reserve:
+                        backup = plan["reserve"]
+                        self.assertEqual(backup["player"], reserve)
+                        self.assertEqual(backup["team"], home)
+                        self.assertNotIn(reserve, [p[name_field] for p in selected])
+                        self.assertFalse(backup["market_quote_verified"])
+                        self.assertTrue(backup["research_source"].startswith("https://site.web.api.espn.com/"))
+                        self.assertIn("Reserve if out", conditional["risk_factors"])
+                    else:
+                        self.assertIsNone(plan["reserve"])
+                        self.assertIn("No eligible unused same-team reserve", conditional["risk_factors"])
+                impact = result["injury_impact"][0]
+                self.assertEqual(impact["injured_player"], subject)
+                self.assertIn("Already selected: " + already_selected, impact["statistical_effect"])
+                if with_reserve:
+                    self.assertIn("Over 67.5 receiving yards", impact["prop_market"])
+                    self.assertIn("Anytime TD", impact["prop_market"])
+                    with tempfile.TemporaryDirectory() as directory, patch("main.application_directory", return_value=Path(directory)):
+                        path = main.write_workbook([GAME], [result], 2026, 16)
+                        workbook = load_workbook(path)
+                        try:
+                            sheet = workbook.worksheets[1]
+                            rows = list(sheet.values)
+                            prop_idx = next(i for i, row in enumerate(rows) if "RESEARCH-BASED PLAYER PROP SUGGESTIONS" in str(row[0]))
+                            td_idx = next(i for i, row in enumerate(rows) if "RESEARCH-BASED TOUCHDOWN CANDIDATES" in str(row[0]))
+                            self.assertIn("Reserve if out", rows[prop_idx+2][9])
+                            self.assertIn("Reserve if out", rows[td_idx+2][10])
+                            shortlist = list(workbook["Best Overall Bets"].values)[4:]
+                            self.assertEqual(len(shortlist), 6)
+                            conditional_rows = [row for row in shortlist if row[4] == subject]
+                            self.assertEqual(len(conditional_rows), 2)
+                            self.assertTrue(all("CONDITIONAL" in row[12] and "Reserve if out" in row[15] for row in conditional_rows))
+                        finally:
+                            workbook.close()
+
+    def test_no_ai_questionable_selections_are_also_conditional(self):
+        research = collector_fixture()
+        away, home = GAME["Away Team"], GAME["Home Team"]
+        for team in (away, home):
+            names = {f"{team} Receiver {i}" for i in ([10] if team == away else [10, 11])}
+            research["selected_player_candidates"][team] = [
+                candidate for candidate in research["selected_player_candidates"][team] if candidate["name"] in names
+            ]
+        subject = f"{home} Receiver 11"
+        research["injury_statuses"].append({"player": subject, "team": home, "status": "Questionable", "position": "WR"})
+        research["ai_enabled"] = False
+        with patch.object(ai_analysis, "generate_json_ensemble") as provider:
+            result = ai_analysis.analyze_game(GAME, research)
+        provider.assert_not_called()
+        for key, name_field in (("research_based_picks", "player_or_team"), ("research_based_touchdown_scorers", "player")):
+            self.assertEqual(len(result[key]), 3)
+            conditional = next(p for p in result[key] if p[name_field] == subject)
+            self.assertIsNone(conditional["availability_contingency"]["reserve"])
+            self.assertIn("If out/inactive, discard", conditional["risk_factors"])
+        self.assertEqual(result["research_availability_contingencies"], 2)
+
     def test_no_sources_or_no_valid_stats_never_fabricates_picks(self):
         research = collector_fixture()
         research["sources"] = []
