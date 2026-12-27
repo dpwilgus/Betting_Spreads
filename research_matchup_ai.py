@@ -1,0 +1,362 @@
+"""Bounded, independently checked matchup discovery for research-only analysis.
+
+The model selects markets, thresholds and evidence references, not facts or
+probabilities. All displayed statistics and matchup explanations are built here.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+
+from research_props import MARKETS, name_key, number
+from game_weather import prop_weather_risk
+
+CODES = dict(zip(("py", "pa", "pc", "ry", "ra", "rey", "rec"), MARKETS))
+PASS = {"py", "pa", "pc", "rey", "rec"}
+RUSH = {"ry", "ra"}
+BUDGET = 6500
+ORIGIN_LABELS = {
+    "ai_matchup_discovery": "AI-discovered research",
+    "ai_matchup_selection": "AI matchup selection",
+    "ai_matchup_agreement": "AI + statistical agreement",
+    "historical_fallback": "Independent historical research",
+}
+
+
+def _source(research, title):
+    return next((s["url"] for s in research.get("sources", [])
+                 if s.get("title") == title and str(s.get("url", "")).startswith("https://")), "")
+
+
+def _context(research, teams, stats, weather):
+    """Structured facts only; don't interpret unspecified units as per-game."""
+    facts = {}
+    groups = (
+        ("passing defense", {"passingYardsAllowed", "opponentPasserRating", "sacks", "passesDefended"}, PASS | {"td"}),
+        ("rushing defense", {"rushingYardsAllowed", "tacklesForLoss"}, RUSH | {"td"}),
+        ("scoring defense", {"pointsAllowed", "redZonePct", "yardsPerPlayAllowed"}, {"td"}),
+    )
+    for team in teams:
+        url = _source(research, f"ESPN statistics — {team}")
+        if not url:
+            continue
+        categories = (research.get("team_statistics", {}).get(team) or {}).get("categories", {})
+        defense = categories.get("defensive", [])
+        for label, keys, markets in groups:
+            values = {item["name"]: item["value"] for item in defense
+                      if item.get("name") in keys and number(str(item.get("value", "")).rstrip("%")) is not None}
+            if values:
+                facts[f"D{len(facts)+1}"] = {
+                    "team": team, "kind": "opponent", "group": label, "markets": markets,
+                    "text": f"{team} {label}: " + ", ".join(f"{k}={v}" for k, v in values.items()) +
+                            " (ESPN reported fields; no league rank inferred).", "source": url,
+                }
+    # Role-change evidence is conditional, not assumed inherited production.
+    for report in (research.get("injury_statuses") or []):
+        team, position = report.get("team"), str(report.get("position") or "").upper()
+        player, status = str(report.get("player") or ""), str(report.get("status") or "")
+        if team not in teams or not player or position not in {"QB", "RB", "WR", "TE", "DE", "DT", "LB", "CB", "S"}:
+            continue
+        if not re.search(r"\b(out|doubtful|questionable|ir|inactive|suspended)\b|injured reserve", status, re.I):
+            continue
+        url = _source(research, f"ESPN Core API player injuries — {team}")
+        if not url:
+            continue
+        # Keep defensive injuries and offensive position changes distinguishable.
+        defensive = position in {"DE", "DT", "LB", "CB", "S"}
+        markets = (PASS if position in {"CB", "S"} else RUSH | PASS) | {"td"} if defensive else set(CODES) | {"td"}
+        facts[f"I{len(facts)+1}"] = {
+            "team": team, "kind": "defensive_injury" if defensive else "offensive_injury",
+            "player": player, "position": position, "markets": markets, "source": url,
+            "text": f"{team}: {player} ({position}) — {status}. Role effect conditional; no replacement workload assumed.",
+        }
+    away, home = stats.get("projected_away_points"), stats.get("projected_home_points")
+    if isinstance(away, (int, float)) and isinstance(home, (int, float)) and abs(away-home) >= 4:
+        leader, trailer = teams if away > home else teams[::-1]
+        facts["G"] = {"kind": "script", "leader": leader, "trailer": trailer, "markets": set(CODES),
+                      "text": f"Historical scoring baseline {teams[0]} {away:g}, {teams[1]} {home:g}. If it holds, {leader} could lead and {trailer} could trail."}
+    if weather.get("status") == "forecast" and weather.get("exposure") == "outdoor" and weather.get("adverse") and weather.get("sources"):
+        facts["W"] = {"kind": "weather", "markets": PASS | RUSH | {"td"},
+                      "text": str(weather.get("conditions") or "Adverse outdoor forecast")[:200] +
+                              ". " + str(weather.get("implications") or "")[:200],
+                      "source": weather["sources"][-1].get("url", "")}
+    return facts
+
+
+def _key(item, td=False):
+    name = name_key(item.get("player" if td else "player_or_team"))
+    if td:
+        return name
+    return (name, item.get("market_key"), item.get("side"), item.get("play_threshold"))
+
+
+def prepare_prompt(rows, prop_pool, td_pool, research, teams, stats, weather):
+    facts = _context(research, teams, stats, weather)
+    instructions = (
+        'Evidence-first NFL matchup discovery. Return ONLY JSON: {"picks":[{"id":"P1","market":"rec",'
+        '"side":"O","threshold":5.5,"factors":["U","D1"]}],"touchdown_scorers":[{"id":"P2","factors":["S","D2"]}]}. '
+        'Target three distinct players per list when evidence supports them; otherwise fewer. Choose a supported market/side/model threshold, not merely baseline order. '
+        'Use IDs and market codes actually supplied; no free-text facts, odds, probabilities, prices or other fields. '
+        'Review both teams. Explain the matchup through factor IDs: U=directionally aligned recent workload trend, '
+        'S=documented TD scoring role (TD only), D=opponent defense, I=applicable position injury, G=conditional game script, W=outdoor forecast. '
+        'Do not use own defense; injuries and weather are conditional, not guaranteed effects. '
+        'Choose relevant factors; at least one, at most three. Prefer matchup evidence over U/S alone. '
+        'Threshold must be positive half-point, near season average, with 2/3 recent results on that side. '
+        'Do not make thresholds easier than the season-average half-point. Prefer actual scorers over volume-only watches.'
+    )
+    prefix = (
+        f"Analyze {teams[0]} at {teams[1]}. Odds API is explicitly disabled. Review both teams. "
+        "Every model threshold is an unverified research suggestion, not a sportsbook quote. "
+        "Markets: py=pass yards, pa=pass attempts, pc=completions, ry=rush yards, ra=carries, "
+        "rey=receiving yards, rec=receptions. m/u values=[season average,last 3 results]; "
+        "u keys are workload statistics. td=[season own TDs,TD/game,recent scoring games,sample,season/recent opportunities]. "
+        "b=historical baseline market,side,threshold; no b means no baseline selection. Missing data is not zero. "
+        "Use a different market only when supported. Context fields are ESPN reported values, not implied rankings or per-game rates.\n"
+    )
+    # Reserve most of the budget for balanced multi-market player evidence.
+    context_lines, offered_facts = [], {}
+    global_facts = [(k, f) for k, f in facts.items() if f["kind"] in {"weather", "script"}]
+    team_facts = []
+    for team in teams:
+        defense = [(k, f) for k, f in facts.items() if f.get("team") == team and f["kind"] == "opponent"]
+        injuries = [(k, f) for k, f in facts.items() if f.get("team") == team and f["kind"].endswith("injury")]
+        # Give each team at least one defensive and role-change context slot
+        # before optional secondary unit statistics.
+        team_facts.append([entry for i in range(max(len(defense), len(injuries)))
+                           for group in (defense, injuries) if i < len(group) for entry in [group[i]]])
+    ordered_facts = global_facts + [group[i] for i in range(max(map(len, team_facts), default=0))
+                                    for group in team_facts if i < len(group)]
+    for ident, fact in ordered_facts:
+        line = json.dumps({"factor": ident, "fact": fact["text"].replace(" (ESPN reported fields; no league rank inferred).", "."), "markets": sorted(fact["markets"])}, ensure_ascii=False, separators=(",", ":"))
+        if sum(len(v)+1 for v in context_lines) + len(line)+1 <= 1550:
+            context_lines.append(line)
+            offered_facts[ident] = fact
+    baseline = {name_key(p["player_or_team"]): p for p in prop_pool}
+    positive = [p for p in td_pool if p["scoring_evidence"]["season_total"] > 0]
+    eligible_tds = {name_key(p["player"]): p for p in (positive if len(positive) >= 3 else td_pool)}
+    by_market = {value: code for code, value in CODES.items()}
+    # Keep high-scoring TD roles in the offered set even when the workload
+    # leader list would otherwise consume the entire provider budget.
+    groups = []
+    for team in teams:
+        team_rows = [r for r in rows if r["team"] == team]
+        by_name = {name_key(r["player"]): r for r in team_rows}
+        prop_names = [name_key(p["player_or_team"]) for p in prop_pool if p["team"] == team]
+        td_names = [name_key(p["player"]) for p in eligible_tds.values() if p["team"] == team]
+        priorities = []
+        for i in range(max(len(prop_names), len(td_names))):
+            for names in (prop_names, td_names):
+                if i < len(names) and names[i] not in priorities:
+                    priorities.append(names[i])
+        groups.append([by_name[k] for k in priorities if k in by_name] +
+                      [r for r in team_rows if name_key(r["player"]) not in priorities])
+    balanced = [group[i] for i in range(max(map(len, groups), default=0))
+                for group in groups if i < len(group)]
+    player_lines, offered = [], {}
+    for i, row in enumerate(balanced, 1):
+        key = name_key(row["player"])
+        td = eligible_tds.get(key)
+        base = baseline.get(key)
+        record = {"id": f"P{i}", "team": row["team"], "player": row["player"], "pos": row["position"],
+                  "g": row["games"], "status": row["availability"],
+                  "m": {by_market[k]: v for k, v in row["markets"].items()}, "u": row["workload"]}
+        if td:
+            p = td["scoring_evidence"]
+            record["td"] = [p[k] for k in ("season_total", "season_rate", "recent_games_scored", "recent_sample",
+                                         "season_opportunities", "recent_opportunities")]
+        if base:
+            record["b"] = [by_market[base["market_key"]], base["side"], base["play_threshold"]]
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        if len(instructions) + len(prefix) + sum(len(v)+1 for v in context_lines+player_lines) + len(line)+1 > BUDGET:
+            continue
+        player_lines.append(line)
+        offered[record["id"]] = (row, td)
+    return instructions, prefix + "\n".join(context_lines+player_lines), offered, offered_facts
+
+
+def _factor_evidence(codes, row, market, side, facts):
+    if not isinstance(codes, list) or not 1 <= len(codes) <= 3 or any(not isinstance(c, str) for c in codes) or len(set(codes)) != len(codes):
+        return None
+    explanations, urls = [], []
+    for code in codes:
+        if code == "U":
+            if market == "td":
+                p = row["td"]
+                if not p:
+                    return None
+                season, recent = p["season_opportunities"], p["recent_opportunities"]
+                label = "documented scoring-role opportunities"
+            else:
+                label = MARKETS[CODES[market]][2]
+                season, last = row["workload"][label]
+                recent = sum(last)/len(last)
+            change = recent-season
+            if abs(change) < max(.5, season*.15) or (side == "Under" and change >= 0) or (side != "Under" and change <= 0):
+                return None
+            explanations.append(f"Workload trend: {label} {season:.1f} season / {recent:.1f} recent per game.")
+            urls.append(row["source"])
+            continue
+        if code == "S":
+            if market != "td" or not row["td"] or row["td"]["season_total"] <= 0:
+                return None
+            explanations.append("Documented own offensive scoring role (not passing TDs).")
+            urls.append(row["source"])
+            continue
+        fact = facts.get(code)
+        if not fact or market not in fact["markets"]:
+            return None
+        kind = fact["kind"]
+        if kind in {"opponent", "defensive_injury"} and fact["team"] == row["team"]:
+            return None
+        if kind == "opponent" and market == "td":
+            scoring = set(row["td"]["scoring_categories"])
+            if (fact["group"] == "passing defense" and "receivingTouchdowns" not in scoring
+                    or fact["group"] == "rushing defense" and "rushingTouchdowns" not in scoring):
+                return None
+        if kind == "offensive_injury":
+            if fact["team"] != row["team"] or name_key(fact["player"]) == name_key(row["player"]):
+                return None
+            if fact["position"] != row["position"] and name_key(fact["player"]) not in name_key(row["reason"]):
+                return None
+        if kind == "script":
+            # Only the directional passing/receiving or rushing-volume hypothesis.
+            aligned = ((market in PASS and row["team"] == fact["trailer"]) or
+                       (market in RUSH and row["team"] == fact["leader"]))
+            if (side == "Over") != aligned:
+                return None
+        if kind == "weather" and market in PASS and side == "Over":
+            return None  # Severe conditions are risk, not evidence for a passing over.
+        if kind == "weather" and len(codes) == 1 and (market == "td" or market in RUSH):
+            return None  # Uncertain footing/scoring is not a standalone positive case.
+        explanation = fact["text"]
+        if kind == "opponent":
+            explanation += " Relevant opponent context; direction and magnitude are not statistically calibrated."
+        elif kind == "script":
+            explanation += f" Conditional {MARKETS[CODES[market]][0]} volume hypothesis for the {side.lower()}."
+        elif kind == "weather":
+            explanation += " Weather is a risk factor, not an estimated production change."
+        explanations.append(explanation)
+        if fact.get("source"):
+            urls.append(fact["source"])
+    return " ".join(explanations), list(dict.fromkeys(urls))
+
+
+def _new_prop(row, market, side, threshold):
+    if market not in CODES or side not in {"O", "U"} or CODES[market] not in row["markets"]:
+        return None
+    if isinstance(threshold, bool) or not isinstance(threshold, (float, int)) or not 0 < threshold <= 10000 or not math.isfinite(threshold) or threshold % 1 != .5:
+        return None
+    key = CODES[market]
+    average, recent = row["markets"][key]
+    baseline = math.floor(average)+.5
+    if abs(threshold-baseline) > max(1., average*.15):
+        return None
+    recent_average = sum(recent)/len(recent)
+    side = "Over" if side == "O" else "Under"
+    hits = sum(v > threshold if side == "Over" else v < threshold for v in recent)
+    if hits < 2 or (side == "Over" and threshold > 1.10*max(average, recent_average, .1)) or (side == "Under" and threshold < .70*min(average, recent_average)):
+        return None
+    # Don't reward line shopping: an easier alternate threshold must not
+    # manufacture a better observed frequency than the original baseline line.
+    baseline_hits = sum(v > baseline if side == "Over" else v < baseline for v in recent)
+    if hits > baseline_hits:
+        return None
+    if (side == "Over" and threshold < baseline) or (side == "Under" and threshold > baseline):
+        return None
+    label = MARKETS[key][0]
+    return {"market_type": "Player Prop", "player_or_team": row["player"], "team": row["team"],
+            "market_key": key, "side": side, "bet_description": f"{side} {threshold:g} {label}",
+            "play_threshold": f"{side} {threshold:g}", "estimated_hit_probability": None,
+            "historical_hits": hits, "historical_sample": len(recent), "confidence": 4,
+            "data_quality": "Limited — historical + contextual",
+            "statistical_rationale": (f"ESPN: {average:.1f} season / {recent_average:.1f} last 3; recent results "
+                                      f"{', '.join(f'{v:g}' for v in recent)}; {hits}/3 on this side of the model threshold."),
+            "risk_factors": "Small historical sample; context is conditional, not a calibrated probability or live price.",
+            "research_source": row["source"],
+            "average_per_game": f"{label.capitalize()}: {average:.1f} season / {recent_average:.1f} last 3"}
+
+
+def reconcile(provider_results, offered, facts, prop_pool, td_pool, research, weather, validate_prop):
+    """Independently validate proposals, then complete from the unchanged baseline."""
+    comparison = {"enabled": research.get("ai_enabled", True), "offered_players": len(offered),
+                  "offered_context_factors": len(facts), "props_submitted": 0, "props_validated": 0,
+                  "td_submitted": 0, "td_validated": 0}
+    results = []
+    for td, pool, field, counter in ((False, prop_pool, "picks", "props"), (True, td_pool, "touchdown_scorers", "td")):
+        baseline_keys = {_key(p, td) for p in pool[:3]}
+        pool_keys = {_key(p, td) for p in pool}
+        comparison["baseline_"+counter] = [p["player"] if td else f"{p['player_or_team']} — {p['bet_description']}" for p in pool[:3]]
+        votes, accepted = {}, {}
+        for response, _provider in provider_results:
+            proposals = response.get(field, []) if isinstance(response, dict) else []
+            if not isinstance(proposals, list):
+                continue
+            comparison[counter+"_submitted"] += len(proposals)
+            seen = set()
+            for rank, proposal in enumerate(proposals[:3]):
+                valid_fields = {"id", "factors"} if td else {"id", "market", "side", "threshold", "factors"}
+                if not isinstance(proposal, dict) or set(proposal) != valid_fields or not isinstance(proposal["id"], str) or proposal["id"] not in offered:
+                    continue
+                row, td_candidate = offered[proposal["id"]]
+                if name_key(row["player"]) in seen:
+                    continue
+                if td:
+                    if not td_candidate:
+                        continue
+                    item = td_candidate.copy()
+                    market, side = "td", "Over"
+                else:
+                    market, raw_side = proposal["market"], proposal["side"]
+                    if not isinstance(market, str) or not isinstance(raw_side, str):
+                        continue
+                    item = _new_prop(row, market, raw_side, proposal["threshold"])
+                    if not item or not validate_prop(item):
+                        continue
+                    side = item["side"]
+                    risk = prop_weather_risk(weather, item["market_key"], side)
+                    if risk:
+                        item["risk_factors"] += " " + risk
+                evidence = _factor_evidence(proposal["factors"], row, market, side, facts)
+                if not evidence:
+                    continue
+                key = _key(item, td)
+                seen.add(name_key(row["player"]))
+                comparison[counter+"_validated"] += 1
+                item["research_origin"] = ("ai_matchup_agreement" if key in baseline_keys else
+                                           "ai_matchup_selection" if key in pool_keys else "ai_matchup_discovery")
+                item["ai_matchup_rationale"], item["ai_context_sources"] = evidence
+                item["ai_matchup_factors"] = proposal["factors"].copy()
+                item["ai_has_matchup_context"] = any(code not in {"U", "S"} for code in proposal["factors"])
+                if not item["ai_has_matchup_context"]:
+                    item["ai_matchup_rationale"] = "Player workload/scoring evidence only. " + item["ai_matchup_rationale"]
+                item["statistical_agreement"] = ("Same as baseline top 3" if key in baseline_keys else
+                                                "Different selection from baseline" if key in pool_keys else
+                                                "New market/threshold; historical checks passed")
+                votes[key] = votes.get(key, 0)+3-rank
+                accepted.setdefault(key, item)
+        selected, seen = [], set()
+        ordered = [accepted[k] for k in sorted(votes, key=votes.get, reverse=True)] + pool
+        if td:
+            # Do not let an AI-selected volume-only watch displace a documented scorer.
+            ordered.sort(key=lambda p: p["scoring_evidence"]["season_total"] > 0, reverse=True)
+        for item in ordered:
+            name = name_key(item["player" if td else "player_or_team"])
+            if name in seen:
+                continue
+            selected.append(item.copy())
+            seen.add(name)
+            if len(selected) == 3:
+                break
+        for rank, item in enumerate(selected, 1):
+            item["rank"] = rank
+            item["market_line"] = "NOT VERIFIED — research-only suggestion; no sportsbook quote requested"
+            item["market_quote_verified"] = False
+            item.setdefault("statistical_agreement", "Independent baseline/fallback")
+        comparison[counter+"_rejected"] = comparison[counter+"_submitted"]-comparison[counter+"_validated"]
+        comparison[counter+"_ai_selected"] = sum(p["research_origin"] != "historical_fallback" for p in selected)
+        comparison[counter+"_matchup_context_selected"] = sum(bool(p.get("ai_has_matchup_context")) for p in selected)
+        comparison[counter+"_novel"] = sum(_key(p, td) not in pool_keys for p in selected)
+        comparison[counter+"_baseline_overlap"] = sum(_key(p, td) in baseline_keys for p in selected)
+        results.append(selected)
+    return results[0], results[1], comparison

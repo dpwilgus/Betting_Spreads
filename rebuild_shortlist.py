@@ -48,6 +48,7 @@ def _workbook_research_analysis(sheet):
             "availability": "Questionable" if "questionable" in str(row[9]).casefold() else "Not confirmed",
             "research_source": sources.get(str(row[1]).strip().casefold()),
             "research_origin": "workbook_research", "market_quote_verified": False,
+            "ai_matchup_rationale": row[12] if len(row) > 12 and str(row[11] or "").startswith("AI") else "",
         })
     for row in _research_rows(sheet, "RESEARCH-BASED TOUCHDOWN CANDIDATES"):
         if len(row) < 11 or "NOT VERIFIED" not in str(row[5]).upper():
@@ -59,6 +60,7 @@ def _workbook_research_analysis(sheet):
             "confidence": row[8], "rationale": row[9], "risk_factors": row[10],
             "research_source": sources.get(str(row[1]).strip().casefold()),
             "research_origin": "workbook_research", "market_quote_verified": False,
+            "ai_matchup_rationale": row[12] if len(row) > 12 and str(row[11] or "").startswith("AI") else "",
         })
     return {"research_based_picks": picks, "research_based_touchdown_scorers": scorers}
 

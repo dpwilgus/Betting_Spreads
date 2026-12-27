@@ -23,6 +23,7 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
 
 from ai_analysis import analyze_game
+from research_matchup_ai import ORIGIN_LABELS
 from game_level_stats import build_statistical_game_analysis
 from live_research import collect_game_research, reset_research_cache
 from ai_providers import ensure_configured, get_provider_usage_stats, reset_provider_run_state
@@ -224,6 +225,14 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             f"| {odds_label} | AI research prompt: {prompt_status} | Live sources are listed at the bottom of this sheet."
         )
         sheet["A3"].font = Font(italic=True, color="9C6500" if research_truncated is True else "526579")
+    comparison = analysis.get("research_ai_comparison")
+    if comparison and comparison.get("enabled"):
+        sheet["A3"] = (str(sheet["A3"].value or "") +
+                       f" | AI discoveries: {comparison['props_novel']}; "
+                       f"AI-selected props/TDs: {comparison['props_ai_selected']}/{comparison['td_ai_selected']}; "
+                       f"matchup-context props/TDs: {comparison['props_matchup_context_selected']}/{comparison['td_matchup_context_selected']}; "
+                       f"baseline overlap: {comparison['props_baseline_overlap']} props, {comparison['td_baseline_overlap']} TDs.")
+        sheet.row_dimensions[3].height = 58
     sheet["A3"].alignment = Alignment(wrap_text=True)
 
     sheet["A4"] = "MATCHUP SUMMARY"
@@ -261,16 +270,22 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ]
 
+    context_headers = ["Recommendation Source", "AI-Selected Matchup Evidence", "Statistical Agreement"]
+    def context_values(item):
+        return [ORIGIN_LABELS.get(item.get("research_origin"), "AI-ranked research" if item.get("research_origin") == "ai_ranked" else "Independent research"),
+                item.get("ai_matchup_rationale", "Independent historical evidence; no AI context used."),
+                item.get("statistical_agreement", "Independent baseline/fallback")]
+
     def write_pick_section(start_row, title, items, empty_message, section_headers=None):
         section_headers = section_headers or headers
         sheet.cell(start_row, 1, title)
         sheet.cell(start_row, 1).font = white_bold
         sheet.cell(start_row, 1).fill = navy
-        sheet.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=11)
+        sheet.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=len(section_headers))
         for col, value in enumerate(section_headers, 1):
             _style_header(sheet.cell(start_row + 1, col, value))
         if not items:
-            sheet.merge_cells(start_row=start_row + 2, start_column=1, end_row=start_row + 2, end_column=11)
+            sheet.merge_cells(start_row=start_row + 2, start_column=1, end_row=start_row + 2, end_column=len(section_headers))
             sheet.cell(start_row + 2, 1, empty_message)
             sheet.cell(start_row + 2, 1).alignment = Alignment(wrap_text=True)
             return start_row + 4
@@ -286,13 +301,15 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 pick.get("confidence", ""), pick.get("statistical_rationale", ""),
                 pick.get("risk_factors", ""), pick.get("data_quality", ""),
             ]
+            if len(section_headers) > len(headers):
+                values.extend(context_values(pick))
             for col, value in enumerate(values, 1):
                 cell = sheet.cell(row=row_num, column=col, value=value)
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
                 cell.border = Border(bottom=thin_gray)
                 if row_num % 2 == 0:
                     cell.fill = light
-            sheet.row_dimensions[row_num].height = 82
+            sheet.row_dimensions[row_num].height = 112 if len(section_headers) > len(headers) else 82
         return start_row + len(items) + 3
 
     first_pick_row = 12
@@ -322,6 +339,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     research_pick_headers = list(headers)
     research_pick_headers[4] = "Sportsbook Line"
     research_pick_headers[6] = "Model Estimate / Historical Results"
+    if comparison:
+        research_pick_headers.extend(context_headers)
     research_pick_row = write_pick_section(
         next_pick_row + 1,
         "RESEARCH-BASED PLAYER PROP SUGGESTIONS — NOT SPORTSBOOK VERIFIED",
@@ -431,14 +450,16 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     sheet.cell(research_td_start, 1, "RESEARCH-BASED TOUCHDOWN CANDIDATES — NOT SPORTSBOOK VERIFIED")
     sheet.cell(research_td_start, 1).font = white_bold
     sheet.cell(research_td_start, 1).fill = navy
-    sheet.merge_cells(start_row=research_td_start, start_column=1, end_row=research_td_start, end_column=11)
     research_td_headers = list(td_headers)
     research_td_headers[5] = "Sportsbook Line"
     research_td_headers[7] = "Historical Scoring Games / Estimate"
+    if comparison:
+        research_td_headers.extend(context_headers)
+    sheet.merge_cells(start_row=research_td_start, start_column=1, end_row=research_td_start, end_column=len(research_td_headers))
     for col, value in enumerate(research_td_headers, 1):
         _style_header(sheet.cell(research_td_start + 1, col, value))
     if not research_scorers:
-        sheet.merge_cells(start_row=research_td_start + 2, start_column=1, end_row=research_td_start + 2, end_column=11)
+        sheet.merge_cells(start_row=research_td_start + 2, start_column=1, end_row=research_td_start + 2, end_column=len(research_td_headers))
         sheet.cell(research_td_start + 2, 1, "No research-based touchdown candidates met the evidence threshold.")
     for row_num, scorer in enumerate(research_scorers, research_td_start + 2):
         values = [
@@ -453,11 +474,13 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             scorer.get("confidence", ""), scorer.get("rationale", ""),
             scorer.get("risk_factors", ""),
         ]
+        if comparison:
+            values.extend(context_values(scorer))
         for col, value in enumerate(values, 1):
             cell = sheet.cell(row=row_num, column=col, value=value)
             cell.alignment = Alignment(wrap_text=True, vertical="top")
             cell.border = Border(bottom=thin_gray)
-        sheet.row_dimensions[row_num].height = 85
+        sheet.row_dimensions[row_num].height = 112 if comparison else 85
 
     injury_start = research_td_start + max(len(research_scorers), 1) + 4
     impacts = analysis.get("injury_impact", [])
@@ -530,6 +553,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         cell.style = "Hyperlink"
 
     widths = [8, 15, 22, 30, 22, 28, 18, 16, 58, 42, 18, 18, 18, 18, 18]
+    if comparison:
+        widths[11:14] = [27, 70, 32]
     for col, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
     sheet.freeze_panes = "A14"
@@ -758,7 +783,7 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
                     historical = f"{hits}/{sample} recent ({100 * hits / sample:.1f}% observed; not a prediction)"
                     verification = "RESEARCH ONLY — NOT SPORTSBOOK VERIFIED"
                     line = "NOT VERIFIED — model research threshold only" if not td else "NOT VERIFIED — no anytime-TD price"
-                    origin = {"ai_ranked": "AI-ranked research", "workbook_research": "Historical research (saved workbook)"}.get(
+                    origin = {**ORIGIN_LABELS, "ai_ranked": "AI-ranked research", "workbook_research": "Historical research (saved workbook)"}.get(
                         item.get("research_origin"), "Independent research")
                     # Give priority to non-conditional candidates and then to
                     # the strongest sample-size-aware observed outcomes.
@@ -799,7 +824,8 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
                     "average_per_game": str(item.get("average_per_game") or ""),
                     "confidence": confidence, "quality": quality,
                     "verification": verification, "origin": origin, "source": source,
-                    "rationale": item.get("rationale" if td else "statistical_rationale", ""),
+                    "rationale": (str(item.get("rationale" if td else "statistical_rationale") or "") +
+                                  (" AI-selected context: " + item["ai_matchup_rationale"] if research_only and item.get("ai_matchup_rationale") else "")),
                     "risk_factors": risk, "_score": score,
                     "_key": (game.get("event_id") or (matchup, game_date), normalized, bet_key),
                 })
@@ -868,7 +894,7 @@ def _write_best_overall_sheet(workbook: Workbook, games: list[dict], analyses: l
             sheet.cell(row_num, 9).number_format = '0.0"%"'
         sheet.cell(row_num, 17).hyperlink = pick["source"]
         sheet.cell(row_num, 17).style = "Hyperlink"
-        sheet.row_dimensions[row_num].height = 88
+        sheet.row_dimensions[row_num].height = 145 if "AI-selected context:" in pick["rationale"] else 88
     widths = [8, 30, 24, 22, 23, 34, 35, 23, 22, 33, 28, 13, 32, 24, 52, 48, 18]
     for col, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
@@ -1325,6 +1351,21 @@ def main() -> int:
                         f" ({fallback_games} received historical fallback ideas)."
                         f"\nResearch TD coverage: {td_covered}/{len(pregame)} pregame matchups with 3 TD candidates."
                         f"\nComplete research coverage: {complete}/{len(pregame)} pregame matchups.")
+            comparisons = [a["research_ai_comparison"] for _, a in pregame
+                           if a.get("research_ai_comparison", {}).get("enabled")]
+            if comparisons:
+                totals = {key: sum(c[key] for c in comparisons) for key in (
+                    "props_submitted", "props_validated", "props_rejected", "props_ai_selected",
+                    "props_novel", "props_baseline_overlap", "props_matchup_context_selected", "td_submitted", "td_validated",
+                    "td_rejected", "td_ai_selected", "td_baseline_overlap", "td_matchup_context_selected")}
+                message += (f"\nAI matchup discovery: {totals['props_validated']}/{totals['props_submitted']} submitted props validated; "
+                            f"{totals['props_ai_selected']} selected, {totals['props_novel']} new market/threshold ideas; "
+                            f"{totals['props_matchup_context_selected']} with contextual factors; "
+                            f"{totals['props_baseline_overlap']} final prop selections overlap with baseline. "
+                            f"TDs: {totals['td_validated']}/{totals['td_submitted']} validated, "
+                            f"{totals['td_ai_selected']} AI-selected, {totals['td_matchup_context_selected']} with contextual factors, "
+                            f"{totals['td_baseline_overlap']} baseline overlap. "
+                            "Agreement and novelty do not measure predictive accuracy.")
             for game, analysis in pregame:
                 count = len(analysis.get("research_based_picks") or [])
                 td_count = len(analysis.get("research_based_touchdown_scorers") or [])

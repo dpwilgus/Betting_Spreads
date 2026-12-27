@@ -37,7 +37,7 @@ def collector_fixture(game=GAME):
                     "recent": [
                         {"week": 15 - j, "opponent": "Previous opponent", "date": "2026-12-01",
                          "stats": {"receivingYards": str(75 + i + j), "receptions": "6",
-                                   "receivingTargets": str(8 + i), "receivingTouchdowns": "1"},
+                                   "receivingTargets": str(10 + i), "receivingTouchdowns": "1"},
                          "metadata": "irrelevant detail " * 40}
                         for j in range(3)
                     ],
@@ -89,7 +89,8 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         self.assertGreaterEqual(len(evidence), 6)
         self.assertEqual({row["team"] for row in evidence}, {GAME["Away Team"], GAME["Home Team"]})
         self.assertEqual({row["team"] for row in evidence if row["id"] in {"P1", "P2"}}, {GAME["Away Team"], GAME["Home Team"]})
-        self.assertTrue(any(row["id"].startswith("T") for row in evidence))
+        self.assertTrue(any(row.get("td") for row in evidence))
+        self.assertTrue(all({"rey", "rec"} <= set(row["m"]) for row in evidence))
         for row in evidence:
             self.assertNotEqual(row["player"], f"{GAME['Away Team']} Receiver 11")
         self.assertEqual(len(result["research_based_touchdown_scorers"]), 3)
@@ -106,21 +107,32 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
             self.assertIn("season", pick["average_per_game"])
             self.assertIn(pick["historical_hits"], (2, 3))
 
-    def test_valid_ai_ids_survive_and_invalid_ids_do_not_replace_evidence(self):
+    def test_ai_discovers_alternate_market_and_rejects_invalid_proposals(self):
         captured = {}
         def fake_generate(_instructions, _prefix, validator=None, prompt_factory=None, **kwargs):
             _, prompt = prompt_factory("groq")
             evidence = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id":')]
-            prop = next(row for row in evidence if row["id"].startswith("P"))
-            td = next(row for row in evidence if row["id"].startswith("T"))
+            prop = evidence[0]
+            td = next(row for row in evidence if row.get("td"))
             captured.update(prop=prop["player"], td=td["player"])
-            return [({"picks": [prop["id"], "P999", prop["id"]],
-                      "touchdown_scorers": [td["id"], "P1", "T999"]}, "groq")], [], ["groq"]
-        with patch.object(ai_analysis, "generate_json_ensemble", side_effect=fake_generate):
-            result = ai_analysis.analyze_game(GAME, collector_fixture())
+            return [({"picks": [
+                {"id": prop["id"], "market": "rec", "side": "O", "threshold": 5.5, "factors": ["U"]},
+                {"id": "P999", "market": "rec", "side": "O", "threshold": 5.5, "factors": ["U"]},
+                {"id": evidence[1]["id"], "market": "rec", "side": "O", "threshold": 999.5, "factors": ["U"]}],
+                "touchdown_scorers": [{"id": td["id"], "factors": ["S"]},
+                                     {"id": "P999", "factors": ["S"]}]}, "groq")], [], ["groq"]
+        research = collector_fixture()
+        baseline = ai_analysis.analyze_game(GAME, {**research, "ai_enabled": False})
+        with patch.object(ai_analysis, "generate_json_ensemble", side_effect=fake_generate) as provider:
+            result = ai_analysis.analyze_game(GAME, research)
+        provider.assert_called_once()
         model = result["research_based_picks"][0]
         self.assertEqual(model["player_or_team"], captured["prop"])
-        self.assertEqual(model["research_origin"], "ai_ranked")
+        self.assertEqual(model["research_origin"], "ai_matchup_discovery")
+        self.assertEqual(model["bet_description"], "Over 5.5 receptions")
+        self.assertNotEqual(model["bet_description"], baseline["research_based_picks"][0]["bet_description"])
+        self.assertIn("Workload trend", model["ai_matchup_rationale"])
+        self.assertIsNone(model["estimated_hit_probability"])
         self.assertIn("season", model["average_per_game"])
         self.assertFalse(model["market_quote_verified"])
         self.assertEqual(result["research_fallback_count"], 2)
@@ -129,6 +141,48 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
         self.assertEqual(result["picks"], [])
         self.assertTrue(result["summary"])
         self.assertTrue(result["game_script"])
+        comparison = result["research_ai_comparison"]
+        self.assertEqual(comparison["props_novel"], 1)
+        self.assertEqual(comparison["props_validated"], 1)
+        self.assertEqual(comparison["props_rejected"], 2)
+        self.assertEqual(comparison["td_validated"], 1)
+
+    def test_matchup_factors_require_source_correct_opponent_and_supported_role(self):
+        research = collector_fixture()
+        away, home = GAME["Away Team"], GAME["Home Team"]
+        for team in (away, home):
+            research["sources"].append({"title": f"ESPN statistics — {team}", "url": "https://example.com/team"})
+        research["team_statistics"] = {team: {"categories": {"defensive": [{"name": "passingYardsAllowed", "value": "3000"}]}} for team in (away, home)}
+        def fake_generate(_instructions, _prefix, **kwargs):
+            _, prompt = kwargs["prompt_factory"]("groq")
+            records = [json.loads(line) for line in prompt.splitlines() if line.startswith("{")]
+            factors = {r["factor"]: r for r in records if "factor" in r}
+            opp = next(k for k, f in factors.items() if home in f["fact"])
+            own = next(k for k, f in factors.items() if away in f["fact"])
+            players = [r for r in records if "id" in r and r["team"] == away]
+            def pick(player, factor):
+                return {"id": player["id"], "market": "rec", "side": "O", "threshold": 5.5, "factors": [factor]}
+            return [({"picks": [pick(players[0], opp), pick(players[1], own), pick(players[2], "D999")],
+                      "touchdown_scorers": []}, "groq")], [], ["groq"]
+        with patch.object(ai_analysis, "generate_json_ensemble", side_effect=fake_generate):
+            result = ai_analysis.analyze_game(GAME, research)
+        self.assertEqual(result["research_ai_comparison"]["props_validated"], 1)
+        self.assertEqual(result["research_ai_comparison"]["props_rejected"], 2)
+        self.assertIn(home, result["research_based_picks"][0]["ai_matchup_rationale"])
+        self.assertEqual(result["research_based_picks"][0]["ai_context_sources"], ["https://example.com/team"])
+
+    def test_ai_agreement_is_not_mislabeled_discovery(self):
+        def fake_generate(_instructions, _prefix, **kwargs):
+            _, prompt = kwargs["prompt_factory"]("groq")
+            player = next(json.loads(line) for line in prompt.splitlines() if line.startswith('{"id":'))
+            market, side, threshold = player["b"]
+            return [({"picks": [{"id": player["id"], "market": market, "side": side[0],
+                                 "threshold": float(threshold.split()[-1]), "factors": ["U"]}],
+                      "touchdown_scorers": []}, "groq")], [], ["groq"]
+        with patch.object(ai_analysis, "generate_json_ensemble", side_effect=fake_generate):
+            result = ai_analysis.analyze_game(GAME, collector_fixture())
+        self.assertEqual(result["research_based_picks"][0]["research_origin"], "ai_matchup_agreement")
+        self.assertEqual(result["research_ai_comparison"]["props_novel"], 0)
 
     def test_provider_failure_slate_has_research_props_and_no_verified_picks(self):
         # Simulate all 16 matchups and an exhausted AI-provider pool.
@@ -216,6 +270,56 @@ class ResearchOnlyAnalysisTests(unittest.TestCase):
 
             finally:
                 workbook.close()
+
+    def test_ai_slate_workbook_has_new_props_context_and_complete_fallback(self):
+        games = [{**GAME, "Away Team": f"Away Team {n}", "Home Team": f"Home Team {n}"} for n in range(16)]
+        def discover(_instructions, _prefix, **kwargs):
+            _, prompt = kwargs["prompt_factory"]("groq")
+            players = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id":')]
+            return [({"picks": [{"id": players[0]["id"], "market": "rec", "side": "O",
+                                  "threshold": 5.5, "factors": ["U"]}],
+                      "touchdown_scorers": [{"id": p["id"], "factors": ["S"]} for p in players if p.get("td")][:3]},
+                     "groq")], [], ["groq"]
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            stack.enter_context(patch("main.application_directory", return_value=Path(directory)))
+            stack.enter_context(patch("main.fetch_scoreboard", return_value={}))
+            stack.enter_context(patch("main.extract_games", return_value=(games, 2026, 16)))
+            stack.enter_context(patch("main.collect_game_research", side_effect=collector_fixture))
+            stack.enter_context(patch("main.ProgressWindow"))
+            stack.enter_context(patch("main.show_macos_alert"))
+            stack.enter_context(patch("sys.argv", ["main.py", "--no-gui", "--week", "16", "--no-odds-api"]))
+            provider = stack.enter_context(patch.object(ai_analysis, "generate_json_ensemble", side_effect=discover))
+            odds = stack.enter_context(patch.object(sportsbook_odds, "_request_json"))
+            preflight = stack.enter_context(patch("main.get_credit_status"))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main.main(), 0)
+            self.assertEqual(provider.call_count, 16)
+            odds.assert_not_called()
+            preflight.assert_not_called()
+            workbook = load_workbook(Path(directory) / "NFL_Weekly_Matchups.xlsx")
+            try:
+                for sheet in workbook.worksheets[1:17]:
+                    rows = list(sheet.values)
+                    section = next(i for i, row in enumerate(rows) if "RESEARCH-BASED PLAYER PROP SUGGESTIONS" in str(row[0]))
+                    self.assertEqual(rows[section+1][11], "Recommendation Source")
+                    pick = rows[section+2]
+                    self.assertEqual(pick[2], "Over 5.5 receptions")
+                    self.assertEqual(pick[11], "AI-discovered research")
+                    self.assertIn("Workload trend", pick[12])
+                    self.assertIn("New market/threshold", pick[13])
+                    self.assertEqual([row[0] for row in rows[section+2:section+5]], [1,2,3])
+                    td_section = next(i for i, row in enumerate(rows) if "RESEARCH-BASED TOUCHDOWN CANDIDATES" in str(row[0]))
+                    self.assertEqual([row[0] for row in rows[td_section+2:td_section+5]], [1,2,3])
+                    self.assertTrue(all(str(row[11]).startswith("AI") for row in rows[td_section+2:td_section+5]))
+                    self.assertIn("AI discoveries: 1", sheet["A3"].value)
+                self.assertEqual(workbook["Best Overall Bets"].max_row, 14)
+                self.assertTrue(any(str(row[13]).startswith("AI") for row in list(workbook["Best Overall Bets"].values)[4:]))
+            finally:
+                workbook.close()
+            log = (Path(directory) / "Betting_Spreads.log").read_text()
+            self.assertIn("AI analysis completed for 16 of 16", log)
+            self.assertIn("16 new market/threshold ideas", log)
+            self.assertIn("Complete research coverage: 16/16", log)
 
     def test_no_sources_or_no_valid_stats_never_fabricates_picks(self):
         research = collector_fixture()
