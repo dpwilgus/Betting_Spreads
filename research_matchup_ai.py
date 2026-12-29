@@ -97,11 +97,14 @@ def _context(research, teams, stats, weather):
         leader, trailer = teams if away > home else teams[::-1]
         facts["G"] = {"kind": "script", "leader": leader, "trailer": trailer, "markets": set(CODES),
                       "text": f"Historical scoring baseline {teams[0]} {away:g}, {teams[1]} {home:g}. If it holds, {leader} could lead and {trailer} could trail."}
-    if weather.get("status") == "forecast" and weather.get("exposure") == "outdoor" and weather.get("adverse") and weather.get("sources"):
+    forecast_source = next((row.get("url") for row in weather.get("sources", [])
+                            if isinstance(row, dict) and "forecast" in str(row.get("title", "")).casefold()
+                            and row.get("url")), None)
+    if weather.get("status") == "forecast" and weather.get("exposure") == "outdoor" and weather.get("adverse") and forecast_source:
         facts["W"] = {"kind": "weather", "markets": PASS | RUSH | {"td"},
                       "text": str(weather.get("conditions") or "Adverse outdoor forecast")[:200] +
                               ". " + str(weather.get("implications") or "")[:200],
-                      "source": weather["sources"][-1].get("url", "")}
+                      "source": forecast_source}
     return facts
 
 

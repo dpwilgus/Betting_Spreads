@@ -620,7 +620,11 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
         )
         return
     requested_markets = tuple(dict.fromkeys((*GAME_MARKETS, *PASS1_MARKETS)))
-    pass1 = fetch_event_quotes(game, requested_markets)
+    try:
+        pass1 = fetch_event_quotes(game, requested_markets)
+    except Exception:
+        _attach_matchup_odds_usage(research, run_usage_before, {}, {})
+        raise
     quotes = list(pass1.get("quotes", []))
     pass2_status = "not_needed"
     pass2_usage = {}
@@ -713,8 +717,12 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
         f"player supplement: {pass2_status}; first-TD supplement: {td_status}; "
         f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
+    _attach_matchup_odds_usage(research, run_usage_before, pass1.get("usage", {}), pass2_usage)
+
+
+def _attach_matchup_odds_usage(research, run_usage_before, pass1_usage, pass2_usage):
     run_usage_after = get_run_usage_stats()
-    fallback_usage = pass2_usage or pass1.get("usage", {}) or {}
+    fallback_usage = pass2_usage or pass1_usage or {}
     observed_requests = (
         run_usage_after.get("requests", 0) > run_usage_before.get("requests", 0)
     )
@@ -735,7 +743,7 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
             if observed_requests and run_usage_after.get("requests_used") is not None
             else fallback_usage.get("requests_used")
         ),
-        "pass1_usage": pass1.get("usage", {}) or {},
+        "pass1_usage": pass1_usage or {},
         "supplemental_usage": pass2_usage or {},
     }
 

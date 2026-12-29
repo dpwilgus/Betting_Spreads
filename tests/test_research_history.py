@@ -40,6 +40,26 @@ def final_boxscore(rush_td="1", rec_td="0", status="final"):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_failed_retry_does_not_starve_new_events(self):
+        with TemporaryDirectory() as directory:
+            db = Path(directory) / "history.sqlite3"
+            for event_id in ("12345", "23456"):
+                record_pregame(db, {**GAME, "event_id": event_id}, ANALYSIS, 2026, 16, BEFORE)
+            fetch = Mock(side_effect=IncompleteRead(b"{}", 1))
+            self.assertEqual(settle_pending(db, fetch, AFTER, limit=1), (0, 1))
+            payload = final_boxscore()
+            payload["header"]["competitions"][0]["id"] = "23456"
+            fetch.side_effect = None
+            fetch.return_value = payload
+            self.assertEqual(settle_pending(db, fetch, AFTER, limit=1), (4, 0))
+
+    def test_missing_athlete_identity_cannot_prove_zero_td(self):
+        payload = final_boxscore(rush_td="0")
+        payload["boxscore"]["players"][0]["statistics"][1]["athletes"][0]["athlete"].pop("id")
+        pick = {"team_id": "1", "athlete_id": "42", "player": "Example Runner",
+                "kind": "td", "conditional": 0}
+        self.assertEqual(grade_selection(payload, pick), ("Unresolved", None))
+
     def test_paired_frozen_snapshot_deduplication_and_grade(self):
         with TemporaryDirectory() as directory:
             db = Path(directory) / "history.sqlite3"

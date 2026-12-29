@@ -69,3 +69,19 @@ class LateSeasonTests(unittest.TestCase):
     def test_early_and_postseason_not_flagged(self):
         self.assertEqual(self.build([article("Chiefs will rest Patrick Mahomes in Week 16")], game={**GAME, "week": 12}), [])
         self.assertEqual(self.build([article("Chiefs will rest Patrick Mahomes in Week 16")], game={**GAME, "season_type": 3}), [])
+
+
+    def test_newer_team_negation_clears_named_rest(self):
+        context = self.build([
+            article("Chiefs will rest Patrick Mahomes in Week 16", "2026-12-25T13:00:00Z"),
+            article("Chiefs will not rest Patrick Mahomes in Week 16")])
+        self.assertFalse(confirmed_rest(context, TEAM, "Patrick Mahomes"))
+        self.assertFalse(rest_risk(context, TEAM, "Patrick Mahomes"))
+
+    def test_start_on_snap_count_and_partial_rest_are_risks(self):
+        for headline in ("Patrick Mahomes will start against the 49ers in Week 16 on a snap count",
+                         "Patrick Mahomes will sit for the first quarter in Week 16"):
+            with self.subTest(headline=headline):
+                context = self.build([article(headline)])
+                self.assertTrue(rest_risk(context, TEAM, "Patrick Mahomes"))
+                self.assertFalse(confirmed_rest(context, TEAM, "Patrick Mahomes"))

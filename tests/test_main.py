@@ -214,6 +214,18 @@ class MatchupFilterTests(unittest.TestCase):
         )
         self.assertEqual(scoreboard_url(), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
 
+    def test_primary_odds_error_retains_observed_usage(self):
+        research = {"research_text": "Current matchup research", "sources": []}
+        before = {"requests": 2, "credits_used": 3, "requests_remaining": 90}
+        after = {"requests": 3, "credits_used": 5, "requests_remaining": 88}
+        with patch("main.get_run_usage_stats", side_effect=[before, after]), \
+             patch("main.fetch_event_quotes", side_effect=RuntimeError("market failure")):
+            with self.assertRaisesRegex(RuntimeError, "market failure"):
+                attach_sportsbook_quotes({"Away Team": "Away", "Home Team": "Home"}, research)
+        self.assertEqual(research["odds_api_usage"]["requests_used_this_matchup"], 1)
+        self.assertEqual(research["odds_api_usage"]["credits_used_this_matchup"], 2)
+        self.assertEqual(research["odds_api_usage"]["requests_remaining"], 88)
+
     def test_cached_supplement_does_not_replace_live_odds_api_usage(self):
         research = {"research_text": "Current matchup research", "sources": []}
         pass1 = {"status": "fetched", "quotes": [], "usage": {"requests_remaining": 90},

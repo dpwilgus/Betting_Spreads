@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import tempfile
 from pathlib import Path
 
 from openpyxl import load_workbook
@@ -100,7 +101,8 @@ def rebuild_shortlist(source: Path, output: Path) -> int:
         shortlist = workbook["Best Overall Bets"]
         count = sum(isinstance(row[0].value, int) for row in shortlist.iter_rows(min_row=5))
         # Atomic save: never leave a partially rewritten result after an error.
-        temporary = output.with_suffix(".tmp.xlsx")
+        with tempfile.NamedTemporaryFile(dir=output.parent, suffix=".xlsx", prefix=".shortlist-", delete=False) as handle:
+            temporary = Path(handle.name)
         try:
             workbook.save(temporary)
             temporary.replace(output)

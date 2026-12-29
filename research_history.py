@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     kickoff TEXT NOT NULL, captured TEXT NOT NULL, version TEXT NOT NULL,
     UNIQUE(event_id, cohort)
 );
+CREATE TABLE IF NOT EXISTS settlement_attempts (
+    event_id TEXT PRIMARY KEY, attempt_order INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS selections (
     id INTEGER PRIMARY KEY, snapshot_id INTEGER NOT NULL REFERENCES snapshots(id),
     strategy TEXT NOT NULL, kind TEXT NOT NULL, rank INTEGER NOT NULL,
@@ -206,7 +209,10 @@ def grade_selection(payload, pick):
         if len(matched) == 1:
             return _stat_from_row(group, matched[0], stat)
         if not matched and allow_absent and rows and all(
-                isinstance(r.get("athlete"), dict) and _stat_from_row(group, r, stat) is not None for r in rows):
+                isinstance(r.get("athlete"), dict)
+                and (str(r["athlete"].get("id") or "").strip() if pick["athlete_id"] else
+                     name_key(r["athlete"].get("displayName") or r["athlete"].get("fullName")))
+                and _stat_from_row(group, r, stat) is not None for r in rows):
             # A complete scoring category with no recorded athlete entry
             # contributes zero only when participation is independently shown.
             return 0.
@@ -249,10 +255,18 @@ def settle_pending(path, fetch_json, now=None, limit=32):
     count = failures = 0
     with closing(_connect(path)) as conn:
         events = conn.execute("""SELECT s.event_id,MIN(s.kickoff) AS kickoff FROM snapshots s
-            JOIN selections p ON p.snapshot_id=s.id WHERE p.outcome IN ('Pending','Unresolved')
+            JOIN selections p ON p.snapshot_id=s.id
+            LEFT JOIN settlement_attempts a ON a.event_id=s.event_id
+            WHERE p.outcome IN ('Pending','Unresolved')
             AND s.kickoff <= ? GROUP BY s.event_id
-            ORDER BY MIN(COALESCE(p.graded_at,'')),MIN(s.kickoff) LIMIT ?""", (now.isoformat(), limit)).fetchall()
+            ORDER BY COALESCE(MAX(a.attempt_order),0),MIN(s.kickoff),s.event_id LIMIT ?""", (now.isoformat(), limit)).fetchall()
         for event in events:
+            # Advance the retry queue even if a result is unavailable/non-final.
+            with conn:
+                conn.execute("""INSERT INTO settlement_attempts(event_id,attempt_order)
+                    VALUES (?, (SELECT COALESCE(MAX(attempt_order),0)+1 FROM settlement_attempts))
+                    ON CONFLICT(event_id) DO UPDATE SET attempt_order=excluded.attempt_order""",
+                    (event["event_id"],))
             url = SUMMARY_URL.format(event["event_id"])
             try:
                 payload = fetch_json(url)

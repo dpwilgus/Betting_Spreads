@@ -123,27 +123,36 @@ def build_late_season_context(game, candidates, standings, standings_url, articl
                     continue
                 if not (_team_mentioned(clause, opponent) or mentioned_weeks):
                     continue
+                if re.search(r"\b(?:last week|last season|next season|playoff game|preseason|training camp|practice)\b", clause, re.I):
+                    continue
                 no_rest = re.search(r"\b(?:won't|will not|not planning to|no plans to|not expected to|not considering)\s+(?:rest|sit)|\b(?:play|start)\s+(?:all|the)\s+starters\b", clause, re.I)
                 if no_rest:
                     # A current explicit negative is monitoring evidence, not
                     # a risk report. Keep only strongly bound named statements.
                     clear_names = [name for name in named if re.search(re.escape(name) + r"\s+(?:will not|won't)\s+(?:rest|sit)\b", clause, re.I)]
+                    for name in named:
+                        if any(re.search(r"(?<!\w)" + re.escape(alias) +
+                                r"\s+(?:will not|won't|have no plans to)\s+(?:rest|sit)\s+" +
+                                re.escape(name) + r"(?!\w)", clause, re.I)
+                                for alias in (team, team.split()[-1])) and name not in clear_names:
+                            clear_names.append(name)
                     if re.search(r"\bstarters\b", clause, re.I) and any(
                             re.search(r"(?<!\w)" + re.escape(alias) + r"\s+(?:will not|won't|have no plans to)\s+rest\b", clause, re.I)
                             for alias in (team, team.split()[-1])):
                         clear_names.append("")
-                    if not re.search(r"\b(?:if|could|might|may)\b", clause, re.I):
+                    if not re.search(r"\b(?:if|could|might|may|likely|expect\w*|whether)\b", clause, re.I):
                         for name in clear_names:
                             reports.append({"level": "monitor", "player": name, "text": clause.strip()[:330],
                                             "url": url, "published": date.isoformat(), "kind": "news"})
-                    continue
-                if re.search(r"\b(?:last week|last season|next season|playoff game|preseason|training camp|practice)\b", clause, re.I):
                     continue
                 # A newer explicit named starter decision can supersede an
                 # older rest report. It does not override medical injury data.
                 cleared = [name for name in named if _mentions(clause, name)
                            and re.search(re.escape(name) + r"\s+(?:will|to)\s+(?:play|start|not rest)\b", clause, re.I)
                            and not re.search(r"\b(?:may|might|could|if|likely|expect\w*|whether)\b", clause, re.I)]
+                partial = bool(re.search(r"\b(?:snap count|limited (?:snaps|workload|reps)|limit(?:ed|ing)?\s+(?:his|their|the)?\s*(?:snaps|workload|reps)|(?:first|second|third|fourth|1st|2nd|3rd|4th)\s+(?:half|quarter)|part of the game|only\s+\d+\s+snaps)\b", clause, re.I))
+                if partial:
+                    cleared = []
                 for name in cleared:
                     reports.append({"level": "monitor", "player": name, "text": clause.strip()[:330],
                                     "url": url, "published": date.isoformat(), "kind": "news"})
@@ -163,7 +172,7 @@ def build_late_season_context(game, candidates, standings, standings_url, articl
                         continue
                     # Only an explicit named statement of nonparticipation
                     # counts as confirmed rest. A limit/snap count is risk.
-                    affirmative = (player and not uncertain and
+                    affirmative = (player and not uncertain and not partial and
                         (re.search(r"\b(?:will|to)\s+(?:rest|sit)\s+" + re.escape(player) + r"(?!\w)", clause, re.I)
                          or re.search(re.escape(player) + r"\s+(?:will|to)\s+(?:rest|sit|not play)\b", clause, re.I)))
                     # Explicit current-game nonparticipation is sufficient

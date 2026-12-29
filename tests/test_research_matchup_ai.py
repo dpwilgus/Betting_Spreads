@@ -38,8 +38,9 @@ class ResearchMatchupEvidenceTests(unittest.TestCase):
 
     def test_outdoor_weather_is_risk_not_unconditional_positive_prediction(self):
         weather = {"status": "forecast", "exposure": "outdoor", "adverse": True, "conditions": "High wind",
-                   "implications": "Passing may be affected", "sources": [{"url": "https://example.com/weather"}]}
+                   "implications": "Passing may be affected", "sources": [{"title": "Open-Meteo hourly kickoff weather forecast", "url": "https://example.com/weather"}, {"title": "Open-Meteo venue city geocoding", "url": "https://example.com/geocoding"}]}
         facts = _context({}, ("Away", "Home"), {}, weather)
+        self.assertEqual(facts["W"]["source"], "https://example.com/weather")
         self.assertIsNone(_factor_evidence(["W"], self.row, "rey", "Over", facts))
         self.assertIn("risk factor", _factor_evidence(["W"], self.row, "rey", "Under", facts)[0])
         self.assertIsNone(_factor_evidence(["W"], self.row, "td", "Over", facts))
