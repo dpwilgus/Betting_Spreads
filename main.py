@@ -56,7 +56,9 @@ def scoreboard_url(week: int | None = None, season_year: int | None = None) -> s
     """Build the ESPN scoreboard URL for the current slate or a requested regular-season week."""
     if week is None:
         return ESPN_URL
-    year = season_year or datetime.now(ET).year
+    today = datetime.now(ET)
+    # January regular-season weeks belong to the preceding NFL season.
+    year = season_year if season_year is not None else today.year - int(today.month == 1)
     # ESPN honors the season year through "dates" for weekly scoreboard
     # requests. The separate "year" parameter can be ignored and return the
     # current season even when a historical season was requested.

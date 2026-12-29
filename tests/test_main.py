@@ -203,6 +203,13 @@ class MatchupFilterTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     requested_week(arguments)
 
+    def test_january_regular_season_week_uses_preceding_year(self):
+        from datetime import datetime, timezone
+        with patch("main.datetime") as clock:
+            clock.now.return_value = datetime(2027, 1, 1, 16, tzinfo=timezone.utc)
+            self.assertEqual(scoreboard_url(17), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=2026&seasontype=2&week=17")
+            self.assertIn("dates=2025", scoreboard_url(17, 2025))
+
     def test_scoreboard_url_targets_requested_regular_season_week(self):
         self.assertEqual(
             scoreboard_url(11, 2026),
