@@ -8,9 +8,11 @@ import hashlib
 import json
 import re
 import ssl
+import sqlite3
 import sys
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +26,10 @@ from openpyxl.utils import get_column_letter
 from ai_analysis import analyze_game, get_api_key
 from game_selector import select_games_gui
 from paid_context import ContextCollector
+from game_weather import _get_json
+from paid_history import (DB_NAME as PAID_HISTORY_DB, WORKBOOK_NAME as PAID_HISTORY_WORKBOOK,
+                          add_history_sheet, history_rows, record_pregame, settle_pending,
+                          summarize as summarize_history, write_history_workbook)
 
 ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
 HEADERS = {"User-Agent": "Betting-Spreads/2.0 (NFL matchup analysis exporter)"}
@@ -49,8 +55,13 @@ def application_directory() -> Path:
     return Path(__file__).resolve().parent
 
 
-def fetch_scoreboard() -> dict:
-    request = urllib.request.Request(ESPN_URL, headers=HEADERS)
+def fetch_scoreboard(week: int | None = None, season: int | None = None) -> dict:
+    url = ESPN_URL
+    if week is not None:
+        # January regular-season games belong to the previous calendar year's season.
+        season = season if season is not None else datetime.now(ET).year - (datetime.now(ET).month == 1)
+        url += "?" + urllib.parse.urlencode({"dates": season, "seasontype": 2, "week": week})
+    request = urllib.request.Request(url, headers=HEADERS)
     try:
         context = ssl.create_default_context(cafile=certifi.where())
         with urllib.request.urlopen(request, timeout=30, context=context) as response:
@@ -104,6 +115,8 @@ def extract_games(data: dict) -> tuple[list[dict], object, object]:
             "event_id": event.get("id"),
             "away_team_id": away.get("team", {}).get("id"),
             "home_team_id": home.get("team", {}).get("id"),
+            "away_team_abbreviation": away.get("team", {}).get("abbreviation"),
+            "home_team_abbreviation": home.get("team", {}).get("abbreviation"),
             "season": season, "week": week,
             "season_type": (event.get("season") or data.get("season") or {}).get("type"),
             "venue": competition.get("venue") or {},
@@ -123,8 +136,12 @@ def extract_games(data: dict) -> tuple[list[dict], object, object]:
 def game_is_no_longer_pregame(game: dict) -> bool:
     """Avoid generating pregame bets for games that are live or already finished."""
     status = str(game.get("Game Status", "")).lower()
-    return any(marker in status for marker in (
-        "final", "completed", "in progress", "halftime", "quarter", "overtime"
+    # A stale scoreboard must not trigger a paid request after scheduled kickoff.
+    from late_season import parse_time
+    kickoff = parse_time(game.get("event_start_utc"))
+    return (kickoff is not None and datetime.now(ET) >= kickoff) or any(marker in status for marker in (
+        "final", "completed", "in progress", "halftime", "quarter", "overtime",
+        "cancelled", "canceled", "postponed"
     ))
 
 def _sheet_title(game: dict, used: set[str]) -> str:
@@ -397,7 +414,7 @@ def write_overall(workbook, games, analyses):
         sheet.column_dimensions[get_column_letter(col)].width = width
     sheet.freeze_panes = "A3"
 
-def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object) -> Path:
+def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object, history: list[dict] | None = None) -> Path:
     experimental = any(game.get("independent_context_enabled") for game in games)
     output = application_directory() / ("NFL_Weekly_Matchups_Context.xlsx" if experimental else "NFL_Weekly_Matchups.xlsx")
     workbook = Workbook()
@@ -436,6 +453,8 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
         _write_matchup_sheet(workbook, game, analysis, used)
 
     write_overall(workbook, games, analyses)
+    if history is not None:
+        add_history_sheet(workbook, history)
     workbook.save(output)
     return output
 
@@ -654,15 +673,42 @@ def main() -> int:
         modes = parser.add_mutually_exclusive_group()
         modes.add_argument("--reuse-cache", action="store_true")
         modes.add_argument("--refresh-incomplete", action="store_true")
+        modes.add_argument("--history-only", action="store_true", help="Grade prior paid snapshots using ESPN results; no AI calls.")
         parser.add_argument("--no-gui", action="store_true")
         parser.add_argument("--independent-context", action="store_true",
                             help="Experiment: add public weather and starter-rest evidence; separate workbook/cache.")
         parser.add_argument("--matchup", help="Analyze one exact Away Team at Home Team to limit API usage.")
+        parser.add_argument("--week", type=int, choices=range(1, 19), help="Select a regular-season week.")
+        parser.add_argument("--season", type=int, help="NFL season year, requires --week (January games are the previous season).")
+        parser.add_argument("--max-ai-requests", type=int, help="Maximum new paid analysis attempts in this run; no token/quality reduction.")
         args = parser.parse_args()
+        if args.season is not None and args.week is None:
+            parser.error("--season requires --week")
+        if args.max_ai_requests is not None and args.max_ai_requests < 0:
+            parser.error("--max-ai-requests must be nonnegative")
+        history_path = application_directory() / PAID_HISTORY_DB
+        history_output = application_directory() / PAID_HISTORY_WORKBOOK
+        if args.history_only:
+            graded, result_failures = settle_pending(history_path, _get_json)
+            rows = history_rows(history_path)
+            write_history_workbook(history_output, rows)
+            _safe_print(f"Paid research history: {len(rows)} frozen selections; {graded} newly graded; {result_failures} result requests failed.")
+            for row in summarize_history(rows):
+                if row[4] == "All":
+                    rate = f"{row[-1]:.1%}" if row[-1] is not None else "N/A"
+                    _safe_print(f"Season {row[0]} Week {row[1]} | {row[2]} ({row[3]}): {row[5]} hits, {row[6]} misses; observed hit rate {rate}")
+            _safe_print(f"Saved to: {history_output}\nNo AI or Odds API requests made.")
+            return 0
         reuse_cache = args.reuse_cache
         refresh_incomplete = args.refresh_incomplete
-        data = fetch_scoreboard()
+        selected_season = args.season
+        if args.week is not None and selected_season is None:
+            today = datetime.now(ET)
+            selected_season = today.year - int(today.month == 1)
+        data = fetch_scoreboard(args.week, selected_season) if args.week is not None else fetch_scoreboard()
         games, season, week = extract_games(data)
+        if args.week is not None and (str(week) != str(args.week) or str(season) != str(selected_season)):
+            raise RuntimeError("ESPN returned a different season/week than requested; no paid calls made.")
         weekly_slate = [{key: game.get(key) for key in ("Away Team", "Home Team", "Betting Line", "Game Status", "event_start_utc")} for game in games]
         games = [game for game in games if not game_is_no_longer_pregame(game)]
         if args.matchup:
@@ -680,9 +726,32 @@ def main() -> int:
             raise RuntimeError("No upcoming games are available.")
         if not args.no_gui:
             games = select_games_gui(games)
-        api_key = None if reuse_cache else get_api_key()
+        api_key = None  # avoid requesting credentials if every cache entry is reused or capped
+        ai_attempts = 0
+        history_added = 0
+        history_warnings = []
         analyses = []
         failures = []
+
+        def fresh_analysis(game, collect_weekly_research):
+            nonlocal api_key, ai_attempts, history_added
+            if game_is_no_longer_pregame(game):
+                raise RuntimeError("Kickoff has passed; no paid request made.")
+            if args.max_ai_requests is not None and ai_attempts >= args.max_ai_requests:
+                raise RuntimeError("Paid request cap reached; no AI request made for this matchup.")
+            if api_key is None:
+                api_key = get_api_key()
+            extra = {"independent_context": collector.collect(game)} if collector else {}
+            if game_is_no_longer_pregame(game):
+                raise RuntimeError("Kickoff passed during context research; no paid request made.")
+            ai_attempts += 1  # count attempts, including failed requests
+            result = analyze_game(game, api_key, weekly_research=weekly_research,
+                                  collect_weekly_research=collect_weekly_research, **extra)
+            try:
+                history_added += record_pregame(history_path, game, result, season, week)
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as exc:
+                history_warnings.append(f"Could not freeze {game['Away Team']} at {game['Home Team']}: {exc}")
+            return result
         progress_window = ProgressWindow(len(games))
         try:
             for index, game in enumerate(games, 1):
@@ -724,11 +793,7 @@ def main() -> int:
                             collect_weekly_research = weekly_research is None and not weekly_research_attempted
                             if collect_weekly_research:
                                 weekly_research_attempted = True
-                            analysis = analyze_game(
-                                game, api_key, weekly_research=weekly_research,
-                                collect_weekly_research=collect_weekly_research,
-                                **({"independent_context": collector.collect(game)} if collector else {}),
-                            )
+                            analysis = fresh_analysis(game, collect_weekly_research)
                             if collect_weekly_research:
                                 candidate_research = analysis.get("weekly_research")
                                 if _save_weekly_research(season, week, weekly_slate, candidate_research, analysis.get("sources", [])):
@@ -738,11 +803,7 @@ def main() -> int:
                         collect_weekly_research = weekly_research is None and not weekly_research_attempted
                         if collect_weekly_research:
                             weekly_research_attempted = True
-                        analysis = analyze_game(
-                            game, api_key, weekly_research=weekly_research,
-                            collect_weekly_research=collect_weekly_research,
-                            **({"independent_context": collector.collect(game)} if collector else {}),
-                        )
+                        analysis = fresh_analysis(game, collect_weekly_research)
                         if collect_weekly_research:
                             candidate_research = analysis.get("weekly_research")
                             if _save_weekly_research(season, week, weekly_slate, candidate_research, analysis.get("sources", [])):
@@ -762,8 +823,16 @@ def main() -> int:
         finally:
             progress_window.close()
 
-        output = write_workbook(games, analyses, season, week)
-        success_count = len(games) - len(failures)
+        rows = None
+        history_graded = result_failures = 0
+        try:
+            history_graded, result_failures = settle_pending(history_path, _get_json)
+            rows = history_rows(history_path)
+            write_history_workbook(history_output, rows)
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as exc:
+            history_warnings.append(f"Paid history export/settlement: {exc}")
+        output = write_workbook(games, analyses, season, week, history=rows)
+        success_count = sum(bool(analysis.get("api_usage") or analysis.get("cache_reused")) for analysis in analyses)
         message = (
             f"NFL Season {season}, Week {week}\n"
             f"{len(games)} matchups exported.\n"
@@ -773,8 +842,13 @@ def main() -> int:
                "Fresh AI research completed; results were saved to the local cache.\n")
             + f"\nSaved to:\n{output}"
         )
+        message += f"\nNew paid analysis attempts: {ai_attempts}"
+        if rows is not None:
+            message += f"\nPaid history: {history_added} new selections; {history_graded} newly graded; {result_failures} result requests failed.\nSaved: {history_output}"
+        if history_warnings:
+            message += "\nPaid history warnings: " + "; ".join(history_warnings)
         if failures:
-            message += f"\n\n{len(failures)} matchup analyses failed. See Betting_Spreads.log."
+            message += f"\n\n{len(failures)} matchup analyses failed or skipped. See Betting_Spreads.log."
         log_path.write_text(message + ("\n\n" + "\n".join(failures) if failures else "") + "\n", encoding="utf-8")
         if sys.stdout is not None:
             _safe_print(message)

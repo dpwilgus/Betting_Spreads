@@ -73,9 +73,46 @@ def summarize(records: list[dict]) -> dict:
     }
 
 
+def compare_modes(records: list[dict]) -> list[dict]:
+    """Compare first recorded successful response by exact event and model.
+
+    Different weekly-bundle settings are explicitly marked as confounded.
+    Historical entries lacking event IDs cannot establish a paired run.
+    """
+    pairs = defaultdict(dict)
+    for row in sorted(records, key=lambda r: str(r.get("recorded_at", ""))):
+        event_id = str(row.get("event_id") or "")
+        model = str(row.get("model") or "")
+        if row.get("event") != "response_received" or row.get("response_status") != "completed" or not event_id.isdigit() or not model:
+            continue
+        if row.get("input_tokens") is None or row.get("output_tokens") is None:
+            continue
+        mode = "context" if row.get("independent_context_enabled") else "original"
+        pairs[(event_id, model)].setdefault(mode, row)
+    results = []
+    for (event_id, model), modes in sorted(pairs.items()):
+        if set(modes) != {"original", "context"}:
+            continue
+        original, context = modes["original"], modes["context"]
+        def metrics(row):
+            return {
+                "input_tokens": row["input_tokens"],
+                "cached_input_tokens": (row.get("input_tokens_details") or {}).get("cached_tokens"),
+                "output_tokens": row["output_tokens"],
+                "web_search_call_items": row.get("web_search_call_items"),
+            }
+        results.append({"event_id": event_id, "model": model, "matchup": original.get("matchup"),
+                        "weekly_research_original": original.get("weekly_research_mode"),
+                        "weekly_research_context": context.get("weekly_research_mode"),
+                        "same_weekly_research_mode": bool(original.get("weekly_research_mode")) and original.get("weekly_research_mode") == context.get("weekly_research_mode"),
+                        "original": metrics(original), "context": metrics(context)})
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("all", "original", "context"), default="all")
+    parser.add_argument("--compare-modes", action="store_true", help="Compare same-event, same-model completed responses.")
     parser.add_argument("--matchup", help="Filter to one exact matchup (case insensitive).")
     parser.add_argument("--since", help="Only records on or after this ISO UTC date/time.")
     args = parser.parse_args()
@@ -87,6 +124,20 @@ def main() -> int:
         records = [r for r in records if str(r.get("matchup", "")).casefold() == args.matchup.casefold()]
     if args.since:
         records = [r for r in records if str(r.get("recorded_at", "")) >= args.since]
+    if args.compare_modes:
+        if args.mode != "all":
+            parser.error("--compare-modes requires --mode all")
+        comparisons = compare_modes(records)
+        print(f"Paired completed response comparisons: {len(comparisons)}")
+        for pair in comparisons:
+            print(f"\n{pair['matchup']} | event {pair['event_id']} | {pair['model']}")
+            print(f"Original: {pair['original']}")
+            print(f"Context:  {pair['context']}")
+            print(f"Weekly research mode: {pair['weekly_research_original']} vs {pair['weekly_research_context']}")
+            if not pair["same_weekly_research_mode"]:
+                print("Different weekly research requirements: costs are not an isolated context comparison.")
+        print("Telemetry only; use actual API billing for charges. No API requests made.")
+        return 0
     summary = summarize(records)
     print(f"Usage ledger: {path}")
     print(f"Successful API responses recorded: {summary['response_count']}")

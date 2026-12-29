@@ -327,12 +327,18 @@ def analyze_game(
                  "User-Agent": "Betting-Spreads/2.0"}, method="POST"
     )
     context = ssl.create_default_context(cafile=certifi.where())
+    comparison_metadata = {
+        "event_id": str(game.get("event_id") or ""),
+        "season": game.get("season"), "week": game.get("week"),
+        "weekly_research_mode": "reused" if weekly_research else "collected" if collect_weekly_research else "none",
+    }
     request_started = time.monotonic()
     try:
         with urllib.request.urlopen(request, timeout=240, context=context) as response:
             result = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         _record_api_usage({
+            **comparison_metadata,
             "recorded_at": datetime.now(timezone.utc).isoformat(),
             "model": payload["model"],
             "matchup": matchup,
@@ -352,6 +358,7 @@ def analyze_game(
         raise RuntimeError(f"OpenAI API error ({exc.code}): {body[:1200]}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         _record_api_usage({
+            **comparison_metadata,
             "recorded_at": datetime.now(timezone.utc).isoformat(),
             "model": payload["model"],
             "matchup": matchup,
@@ -365,6 +372,7 @@ def analyze_game(
     usage = result.get("usage", {}) or {}
     output_items = result.get("output", [])
     usage_record = {
+        **comparison_metadata,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
         "response_id": result.get("id"),
         "model": result.get("model", payload["model"]),
