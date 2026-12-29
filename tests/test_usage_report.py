@@ -69,3 +69,17 @@ class UsageReportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PairedUsageTests(unittest.TestCase):
+    def test_compare_same_event_and_model_only(self):
+        from usage_report import compare_modes
+        common = {"event": "response_received", "response_status": "completed",
+                  "event_id": "123", "model": "m", "input_tokens": 100,
+                  "output_tokens": 50, "weekly_research_mode": "collected"}
+        pairs = compare_modes([common,
+            {**common, "independent_context_enabled": True, "weekly_research_mode": "reused"},
+            {**common, "event_id": "456", "independent_context_enabled": True},
+            {**common, "model": "other", "independent_context_enabled": True}])
+        self.assertEqual(len(pairs), 1)
+        self.assertFalse(pairs[0]["same_weekly_research_mode"])
