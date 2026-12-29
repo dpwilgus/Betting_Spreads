@@ -9,6 +9,7 @@ import math
 import re
 import ssl
 import sys
+import tempfile
 import traceback
 import urllib.error
 import urllib.request
@@ -1139,17 +1140,20 @@ def _analysis_cache_path(game: dict, research_only: bool = False) -> Path:
 def _save_cached_analysis(game: dict, analysis: dict) -> None:
     path = _analysis_cache_path(game, research_only=analysis.get("research_mode") == "research_only_no_sportsbook_odds")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    temporary_path = None
     try:
         payload = json.dumps(analysis, ensure_ascii=False, indent=2)
-        temporary_path.write_text(payload, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp", delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(payload)
         temporary_path.replace(path)
-    except Exception:
-        try:
-            temporary_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -546,7 +547,6 @@ def _filter_player_props_by_usage(
     """Reject player props that materially contradict independent season/recent production."""
     stat_patterns = (
         (r"passing yards?", "passingYards"),
-        (r"rushing plus receiving yards?|rushing and receiving yards?", "combinedRushReceivingYards"),
         (r"rushing yards?", "rushingYards"),
         (r"receiving yards?", "receivingYards"),
         (r"receptions?", "receptions"),
@@ -576,6 +576,11 @@ def _filter_player_props_by_usage(
         (r"longest rush", "longRushing"),
         (r"longest reception", "longReception"),
     )
+    combined_stats = {
+        "player_pass_rush_yds": ("passingYards", "rushingYards"),
+        "player_rush_reception_yds": ("rushingYards", "receivingYards"),
+        "player_pass_rush_reception_yds": ("passingYards", "rushingYards", "receivingYards"),
+    }
     retained = []
     gaps = []
     for pick in data.get("picks", []):
@@ -613,7 +618,8 @@ def _filter_player_props_by_usage(
                     f"Removed {player} anytime-TD prop: current-season role evidence was insufficient."
                 )
             continue
-        stat_key = next(
+        component_keys = combined_stats.get(_expected_market_key(description))
+        stat_key = "combinedYards" if component_keys else next(
             (key for pattern, key in stat_patterns if re.search(pattern, description)),
             None,
         )
@@ -625,10 +631,14 @@ def _filter_player_props_by_usage(
         threshold = float(threshold_match.group(1))
         games = int(usage.get("games_available") or 0)
         season = usage.get("season") if isinstance(usage.get("season"), dict) else {}
-        if stat_key == "combinedRushReceivingYards":
-            component_keys = ("rushingYards", "receivingYards")
-            if games <= 0 or not all(key in season for key in component_keys):
-                gaps.append(f"Removed {player} combined rushing/receiving yards prop: ESPN did not provide both season statistics.")
+        if component_keys:
+            def valid_components(stats):
+                try:
+                    return all(math.isfinite(float(str(stats[key]).replace(",", ""))) for key in component_keys)
+                except (KeyError, TypeError, ValueError):
+                    return False
+            if games <= 0 or not valid_components(season):
+                gaps.append(f"Removed {player} combined yards prop: ESPN did not provide all required numeric season statistics.")
                 continue
             season_average = sum(_stat_number(season, key) for key in component_keys) / games
             recent = usage.get("recent") if isinstance(usage.get("recent"), list) else []
@@ -636,9 +646,9 @@ def _filter_player_props_by_usage(
                 sum(_stat_number(game.get("stats", {}), key) for key in component_keys)
                 for game in recent[:5]
                 if isinstance(game, dict) and isinstance(game.get("stats"), dict)
-                and all(key in game["stats"] for key in component_keys)
+                and valid_components(game["stats"])
             ]
-            display_stat_key = "combined rushing/receiving yards"
+            display_stat_key = "combined yards"
         else:
             if games <= 0 or stat_key not in season:
                 gaps.append(f"Removed {player} player prop: ESPN did not provide the required season statistic.")
@@ -1391,7 +1401,7 @@ def _quote_matches_pick(pick: dict[str, Any], quote: dict[str, Any]) -> bool:
 _PARTIAL_PERIOD_QUALIFIER = re.compile(
     r"(?<![a-z0-9])(?:"
     r"(?:1st|2nd|3rd|4th|first|second|third|fourth)[- ]?(?:half|quarter|qtr)"
-    r"|(?:[1-4]q|q[1-4]|[1-2]h|h[1-2])"
+    r"|(?:[1-4]\s*q|q\s*[1-4]|[1-2]\s*h|h\s*[1-2])"
     r")(?![a-z0-9])",
     re.IGNORECASE,
 )
@@ -1459,7 +1469,7 @@ def _remove_unsupported_league_rank_claims(
     from turning a recent split or a two-team comparison into a league ranking.
     """
     rank_claim = re.compile(
-        r"\b(?:number\s+one|no\.?\s*1|#\s*1|first[- ]ranked|top[- ]ranked|"
+        r"(?<!\w)(?:number\s+one|no\.?\s*1|#\s*1|first[- ]ranked|top[- ]ranked|"
         r"league[- ]leading|best(?:[- ]ranked)?\s+(?:pass(?:ing)?|rush|total|scoring) defense|"
         r"top\s+(?:pass(?:ing)?|rush|total|scoring) defense|"
         r"(?:leads?|leading)\s+(?:the\s+)?(?:nfl|league)\s+in\s+(?:pass(?:ing)?|rush|total|scoring) defense|"
@@ -1862,24 +1872,13 @@ def _filter_game_level_picks(
 
 def _filter_partial_period_game_picks(data: dict[str, Any]) -> list[str]:
     """Remove quarter/half game markets before quote matching can normalize their labels."""
-    period_pattern = re.compile(
-        r"(?<![a-z0-9])(?:"
-        r"(?:1st|2nd|3rd|4th|first|second|third|fourth)[- ]?(?:half|quarter|qtr)"
-        r"|(?:[1-4]q|q[1-4]|[1-2]h|h[1-2])"
-        r")(?![a-z0-9])",
-        re.IGNORECASE,
-    )
     retained = []
     gaps = []
     for pick in data.get("picks", []):
         if not isinstance(pick, dict) or pick.get("market_type") != "Game Prop":
             retained.append(pick)
             continue
-        original_market_text = " ".join(
-            str(pick.get(field) or "")
-            for field in ("bet_description", "play_threshold", "market_line")
-        )
-        if period_pattern.search(original_market_text):
+        if _has_partial_period_qualifier(pick):
             gaps.append(
                 f"Removed partial-game recommendation {pick.get('bet_description')}: free tier supports full-game markets only."
             )
@@ -2578,6 +2577,18 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             result, rosters=rosters, team_names=team_names,
             require_exact_counts=False,
         )
+        # Reject explicit unavailable selections before accepting a provider.
+        # The post-merge gate still applies availability labels and confidence caps.
+        unavailable_players = {
+            _normalize_name(str(report.get("player") or ""))
+            for report in (research.get("injury_statuses") or [])
+            if isinstance(report, dict) and report.get("player")
+            and _is_unavailable_status(str(report.get("status") or ""))
+        }
+        for collection, field in (("picks", "player_or_team"), ("touchdown_scorers", "player")):
+            for item in result.get(collection, []):
+                if _normalize_name(str(item.get(field) or "")) in unavailable_players:
+                    raise RuntimeError(f"{item.get(field)} is independently reported unavailable; select an eligible alternative.")
         if require_verified_prop_quotes:
             matched_keys = []
             for pick in result.get("picks", []):

@@ -38,53 +38,54 @@ class MatchupFilterTests(unittest.TestCase):
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
-    def test_cache_with_exact_free_tier_counts_is_complete(self):
-        cached = {
+    def _valid_cached_analysis(self):
+        return {
             "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(3)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
-            "injury_impact": [],
-            "player_research_summary": [],
-            "analysis_version": 25,
-            "analysis_quality_status": "COMPLETE",
-            "statistical_game_analysis": {},
-            "ai_provider": "gemini",
+            "injury_impact": [], "player_research_summary": [],
+            "analysis_version": 25, "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {}, "ai_provider": "gemini",
         }
-        self.assertTrue(_cached_analysis_is_complete(cached))
+
+    def test_cache_with_exact_free_tier_counts_is_complete(self):
+        self.assertTrue(_cached_analysis_is_complete(self._valid_cached_analysis()))
 
     def test_cache_rejects_player_prop_without_exact_quote_verification_flag(self):
-        cached = {
-            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5",
-                       "market_source": "https://the-odds-api.com/"} for _ in range(5)],
-            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)",
-                                   "market_source": "https://the-odds-api.com/"} for _ in range(3)],
-            "analysis_version": 25,
-            "analysis_quality_status": "COMPLETE",
-            "statistical_game_analysis": {},
-            "player_research_summary": [],
-            "ai_provider": "gemini",
-        }
+        cached = self._valid_cached_analysis()
+        self.assertTrue(_cached_analysis_is_complete(cached))
+        del cached["picks"][0]["market_quote_verified"]
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_rejects_pick_without_player_prop_market_type(self):
-        cached = {
-            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
-            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
-            "injury_impact": [],
-            "player_research_summary": [],
-            "analysis_version": 25,
-            "analysis_quality_status": "COMPLETE",
-            "statistical_game_analysis": {},
-            "ai_provider": "gemini",
-        }
+        cached = self._valid_cached_analysis()
+        self.assertTrue(_cached_analysis_is_complete(cached))
+        del cached["picks"][0]["market_type"]
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_rejects_malformed_pick_and_scorer_rows(self):
-        cached = {
-            "picks": [None] * 5,
-            "touchdown_scorers": [None] * 3,
-            "analysis_version": 25,
-        }
-        self.assertFalse(_cached_analysis_is_complete(cached))
+        for collection in ("picks", "touchdown_scorers"):
+            with self.subTest(collection=collection):
+                cached = self._valid_cached_analysis()
+                self.assertTrue(_cached_analysis_is_complete(cached))
+                cached[collection][0] = None
+                self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_writers_use_independent_temporary_paths(self):
+        with tempfile.TemporaryDirectory() as directory, patch("main.application_directory", return_value=Path(directory)):
+            game = self.games[0]
+            original_replace = Path.replace
+            observed = []
+            def interleaved_replace(source, destination):
+                observed.append(source)
+                if len(observed) == 1:
+                    _save_cached_analysis(game, {"writer": "second"})
+                    self.assertEqual(json.loads(source.read_text()), {"writer": "first"})
+                return original_replace(source, destination)
+            with patch.object(Path, "replace", autospec=True, side_effect=interleaved_replace):
+                _save_cached_analysis(game, {"writer": "first"})
+            self.assertEqual(len(set(observed)), 2)
+            self.assertEqual(json.loads(_analysis_cache_path(game).read_text()), {"writer": "first"})
+            self.assertEqual(list(_analysis_cache_path(game).parent.glob("*.tmp")), [])
 
     def test_cache_save_uses_atomic_replace_and_preserves_prior_file_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -103,7 +104,7 @@ class MatchupFilterTests(unittest.TestCase):
                     json.loads(cache_path.read_text(encoding="utf-8")),
                     {"prior": True},
                 )
-                self.assertFalse(cache_path.with_suffix(cache_path.suffix + ".tmp").exists())
+                self.assertEqual(list(cache_path.parent.glob("*.tmp")), [])
 
     def test_research_only_cache_never_overwrites_verified_cache(self):
         with tempfile.TemporaryDirectory() as directory, patch("main.application_directory", return_value=Path(directory)):

@@ -25,6 +25,11 @@ class OddsApiMarketTests(unittest.TestCase):
         self.assertIn("spreads_h1", sportsbook_odds.PASS2_MARKETS)
         self.assertIn("totals_h1", sportsbook_odds.PASS2_MARKETS)
 
+    def test_unsupported_longest_rush_market_is_not_requested(self):
+        self.assertNotIn("player_rush_longest", sportsbook_odds.SUPPLEMENTAL_PLAYER_MARKETS)
+        self.assertNotIn("player_rush_longest", sportsbook_odds.PASS2_MARKETS)
+        self.assertIn("player_pass_rush_yds", sportsbook_odds.SUPPLEMENTAL_PLAYER_MARKETS)
+
     def test_pass2_includes_first_touchdown_scorer(self):
         self.assertIn("player_1st_td", sportsbook_odds.PASS2_MARKETS)
         self.assertEqual(sportsbook_odds.PASS2_TD_MARKETS, ("player_1st_td",))

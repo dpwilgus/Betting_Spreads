@@ -341,6 +341,59 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args.args[0].name, "gemini")
 
+    def test_invalid_groq_setup_or_prompt_factory_falls_back_and_reports_failure(self):
+        groq = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        for invalid_env in (True, False):
+            def factory(name):
+                if name == "groq" and not invalid_env:
+                    raise ValueError("provider-specific prompt failed")
+                return "system", "user"
+            with self.subTest(invalid_env=invalid_env), patch.dict("os.environ", {
+                "GROQ_MAX_COMPLETION_TOKENS": "" if invalid_env else "1600", "BETTING_AI_ENSEMBLE": "0"
+            }), patch("ai_providers.ensure_configured", return_value=[(groq, "g"), (nvidia, "n")]), patch(
+                "ai_providers._SKIP_PROVIDER_FOR_RUN", set()), patch(
+                "ai_providers._call_provider", return_value={"summary": "fallback"}) as request:
+                results, failures, configured = generate_json_ensemble("system", "user", prompt_factory=factory)
+            self.assertEqual(results, [({"summary": "fallback"}, "nvidia")])
+            self.assertEqual(configured, ["groq", "nvidia"])
+            self.assertEqual(len(failures), 1)
+            self.assertIn("groq: prompt setup failed", failures[0])
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args[0], nvidia)
+
+    def test_successful_fallback_retains_prior_provider_error(self):
+        gemini = Provider("gemini", "GEMINI_API_KEY", "gemini", "url", "model", "gemini")
+        nvidia = Provider("nvidia", "NVIDIA_API_KEY", "nvidia", "url", "model", "openai")
+        error = urllib.error.HTTPError("https://example.test", 429, "quota", {}, io.BytesIO(b"daily quota"))
+        with patch.dict("os.environ", {"BETTING_AI_ENSEMBLE": "0"}), patch(
+            "ai_providers.ensure_configured", return_value=[(gemini, "g"), (nvidia, "n")]), patch(
+            "ai_providers._SKIP_PROVIDER_FOR_RUN", set()), patch(
+            "ai_providers._call_provider", side_effect=[error, {"summary": "fallback"}]):
+            results, failures, _configured = generate_json_ensemble("system", "user")
+        self.assertEqual(results[0][1], "nvidia")
+        self.assertEqual(len(failures), 1)
+        self.assertIn("gemini: HTTP 429", failures[0])
+
+    def test_provider_validator_rejects_unavailable_player_before_accepting_result(self):
+        import copy
+        initial = valid_analysis()
+        initial["picks"] = initial["picks"][:1]
+        initial["touchdown_scorers"] = []
+        good = copy.deepcopy(initial)
+        good["picks"][0]["player_or_team"] = "Available Player"
+        game = {"Away Team": "Team A", "Home Team": "Team B", "Game Date (ET)": "Sunday",
+                "Betting Line": "Team A +2.5"}
+        research = {"research_text": "Independent evidence.", "sources": [],
+                    "injury_statuses": [{"player": "Player A", "status": "Out"}]}
+        def fake_generate(_system, _user, validator=None, prompt_factory=None):
+            with self.assertRaisesRegex(RuntimeError, "independently reported unavailable"):
+                validator(initial)
+            validator(good)
+            return [(good, "nvidia")], [], ["nvidia"]
+        with patch("ai_analysis.generate_json_ensemble", side_effect=fake_generate):
+            analyze_game(game, research=research)
+
     def test_openai_compatible_response_extracts_json(self):
         provider = Provider("groq", "GROQ_API_KEY", "groq", "url", "model", "openai")
         result = _response_text(provider, {

@@ -63,6 +63,16 @@ class StatisticalGameAnalysisTests(unittest.TestCase):
         self.assertTrue(result["teams"][0]["ats_last5"].startswith("4-1-0"))
         self.assertIn("vs", result["teams"][0]["last5_results"])
 
+    def test_projection_discloses_one_component_fallback(self):
+        self.research["team_recent_results"] = {}
+        for stats in self.research["team_statistics"].values():
+            del stats["categories"]["defensive"]
+        result = build_statistical_game_analysis(self.game, self.research)
+        self.assertEqual(result["projected_away_points"], 24)
+        self.assertEqual(result["projected_home_points"], 21)
+        self.assertIn("Away Team: offense only", result["methodology"])
+        self.assertIn("Home Team: offense only", result["methodology"])
+
     def test_spread_and_total_recommendations_use_verified_market_quotes(self):
         result = build_statistical_game_analysis(self.game, self.research)
         self.assertIn("DraftKings", result["spread_market"])

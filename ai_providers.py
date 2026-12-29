@@ -382,6 +382,7 @@ def generate_json(
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
     provider_filter: str | None = None,
     compact_research: bool = False,
+    failure_log: list[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Try configured providers in order, optionally restricting the call to one provider."""
     configured = [
@@ -392,22 +393,26 @@ def generate_json(
     if not configured:
         raise RuntimeError("No configured AI providers remain available for this run. Check API keys and quotas.")
 
-    failures = []
+    failures = failure_log if failure_log is not None else []
     for provider, key in configured:
-        provider_system, provider_user = (
-            prompt_factory(provider.name) if prompt_factory else (system_prompt, user_prompt)
-        )
-        if provider.name == "groq":
-            output_tokens = max(
-                256, min(int(os.environ.get("GROQ_MAX_COMPLETION_TOKENS", "1600")), 1600)
+        try:
+            provider_system, provider_user = (
+                prompt_factory(provider.name) if prompt_factory else (system_prompt, user_prompt)
             )
-            estimated_total = _estimate_prompt_tokens(provider_system, provider_user) + output_tokens
-            if estimated_total > 6500:
-                failures.append(
-                    "groq: request skipped by local TPM preflight "
-                    f"(estimated prompt + output {estimated_total} tokens; 6,500-token safety budget under the 8,000 TPM limit)."
+            if provider.name == "groq":
+                output_tokens = max(
+                    256, min(int(os.environ.get("GROQ_MAX_COMPLETION_TOKENS", "1600")), 1600)
                 )
-                continue
+                estimated_total = _estimate_prompt_tokens(provider_system, provider_user) + output_tokens
+                if estimated_total > 6500:
+                    failures.append(
+                        "groq: request skipped by local TPM preflight "
+                        f"(estimated prompt + output {estimated_total} tokens; 6,500-token safety budget under the 8,000 TPM limit)."
+                    )
+                    continue
+        except Exception as exc:
+            failures.append(f"{provider.name}: prompt setup failed: {exc}")
+            continue
         request_user_prompt = provider_user
         for attempt in range(2 if compact_research else 3):
             try:
@@ -519,14 +524,16 @@ def generate_json_ensemble(
     ensemble_setting = os.environ.get("BETTING_AI_ENSEMBLE", "0").strip().lower()
     ensemble_enabled = ensemble_setting == "1"
     if not ensemble_enabled:
+        failures: list[str] = []
         result, provider_name = generate_json(
             system_prompt,
             user_prompt,
             validator=validator,
             prompt_factory=prompt_factory,
+            failure_log=failures,
             **({"compact_research": True} if compact_research else {}),
         )
-        return [(result, provider_name)], [], configured_names
+        return [(result, provider_name)], failures, configured_names
 
     results: list[tuple[dict[str, Any], str]] = []
     failures: list[str] = []

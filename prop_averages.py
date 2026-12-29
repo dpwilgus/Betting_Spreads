@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 import re
+import math
 
 
 STAT_MAP = {
@@ -59,13 +60,22 @@ def format_per_game_average(
     if games <= 0 or not definition:
         return "Not available"
     stat_keys, label = definition
-    if not any(key in season for key in stat_keys):
+    combined_yards = market_key in {"player_pass_rush_yds", "player_rush_reception_yds",
+                                    "player_pass_rush_reception_yds"}
+    def has_stats(stats):
+        if not combined_yards:
+            return any(key in stats for key in stat_keys)
+        try:
+            return all(math.isfinite(float(str(stats[key]).replace(",", ""))) for key in stat_keys)
+        except (KeyError, TypeError, ValueError):
+            return False
+    if not has_stats(season):
         return "Not available"
     season_average = sum(_number(season, key) for key in stat_keys) / games
     recent_values = []
     for game in recent[:3]:
         stats = game.get("stats", {}) if isinstance(game, dict) else {}
-        if isinstance(stats, dict) and any(key in stats for key in stat_keys):
+        if isinstance(stats, dict) and has_stats(stats):
             recent_values.append(sum(_number(stats, key) for key in stat_keys))
     if recent_values:
         recent_average = sum(recent_values) / len(recent_values)
