@@ -201,6 +201,7 @@ def _core_team_injuries(team_id: str) -> list[dict[str, Any]]:
 
             injury_entry = {
                 "player": name,
+                "athlete_id": str(athlete.get("id") or ""),
                 "position": position,
                 "status": status,
                 "report_date": record.get("date"),
@@ -1034,12 +1035,21 @@ def _is_newer_full_timestamp(candidate: str, existing: str) -> bool:
     return candidate_dt >= existing_dt
 
 
+def _news_timestamp(value):
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
 def _confirmed_starting_qb_news(
     player_name: str,
     articles: list[dict[str, Any]],
     opponent_name: str = "",
 ) -> dict[str, Any] | None:
-    """Find dated team-news evidence explicitly saying this QB will start."""
+    """Find the latest dated matchup-bound report explicitly naming this QB."""
+    matches = []
     for article in articles:
         if not isinstance(article, dict):
             continue
@@ -1092,14 +1102,14 @@ def _confirmed_starting_qb_news(
                 break
         if confirmed_clause:
             published = str(article.get("published") or article.get("lastModified") or "")
-            if published:
-                return {
+            if _news_timestamp(published) is not None:
+                matches.append({
                     "headline": headline,
                     "published": published,
                     "url": str(article.get("url") or ""),
                     "description": description,
-                }
-    return None
+                })
+    return max(matches, key=lambda article: _news_timestamp(article["published"]), default=None)
 
 
 @lru_cache(maxsize=32)
@@ -1436,7 +1446,6 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     relevant_schefter = []
     roster_quarterbacks_by_team: dict[str, list[str]] = {}
     confirmed_starting_qbs: dict[str, str] = {}
-    confirmed_starting_qb_dates: dict[str, str] = {}
     verified_game_markets: list[dict[str, Any]] = []
     game_info: dict[str, Any] = {}
     team_statistics: dict[str, Any] = {}
@@ -1696,6 +1705,20 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                 == report_name
                             ), None)
                             if not roster_match or not roster_match.get("id"):
+                                # The core injury feed resolves the athlete identity even
+                                # when an IR player is absent from the current roster.
+                                if report.get("athlete_id"):
+                                    roster_match = {"id": str(report["athlete_id"]),
+                                                    "name": report["player"],
+                                                    "position": report.get("position", "")}
+                                else:
+                                    chart_matches = [
+                                        item for item in chart_players_by_id.values()
+                                        if re.sub(r"[^a-z0-9]", "", str(item.get("name") or "").casefold()) == report_name
+                                        and (not report.get("position") or item.get("position") == report["position"])
+                                    ]
+                                    roster_match = chart_matches[0] if len(chart_matches) == 1 else None
+                            if not roster_match or not roster_match.get("id"):
                                 continue
                             injury_subjects.append(roster_match)
                             recorded_names.add(report_name)
@@ -1840,57 +1863,51 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
             # candidate list, which must not prevent newer starter news overriding it.
             for team_name, quarterbacks in roster_quarterbacks_by_team.items():
                 opponent_name = next((name for name in teams.values() if name != team_name), "")
+                confirmations = []
                 for player_name in quarterbacks:
                     confirmation = _confirmed_starting_qb_news(
                         player_name, news_articles_by_team.get(team_name, []),
                         opponent_name=opponent_name,
                     )
-                    if not confirmation:
-                        continue
-                    matching_reports = [
-                        item for item in injury_statuses
-                        if item.get("team") == team_name
-                        and str(item.get("player", "")).casefold() == player_name.casefold()
-                    ]
-                    if not matching_reports:
-                        if confirmation["published"] >= confirmed_starting_qb_dates.get(team_name, ""):
-                            confirmed_starting_qbs[team_name] = player_name
-                            confirmed_starting_qb_dates[team_name] = confirmation["published"]
-                        news_sections.append(
-                            f"CONFIRMED STARTING QB ROLE — {team_name}: {player_name} "
-                            f"named to start in dated team news ({confirmation['published']}): "
-                            f"{confirmation['headline']}."
-                        )
-                        continue
-                    superseded_reports = [
-                        item for item in matching_reports
-                        if _is_newer_full_timestamp(
-                            confirmation["published"], str(item.get("report_date") or "")
-                        )
-                    ]
-                    if not superseded_reports:
-                        continue
-                    # A feed can contain duplicate entries for the same player.
-                    # Remove every dated entry superseded by the newer confirmation,
-                    # rather than leaving a stale duplicate active downstream.
-                    superseded_ids = {id(item) for item in superseded_reports}
-                    injury_statuses[:] = [
-                        item for item in injury_statuses if id(item) not in superseded_ids
-                    ]
-                    if confirmation["published"] >= confirmed_starting_qb_dates.get(team_name, ""):
-                        confirmed_starting_qbs[team_name] = player_name
-                        confirmed_starting_qb_dates[team_name] = confirmation["published"]
-                    latest_report = max(
-                        superseded_reports,
-                        key=lambda item: str(item.get("report_date") or ""),
-                    )
+                    if confirmation:
+                        confirmations.append((player_name, confirmation))
+                if not confirmations:
+                    continue
+                latest_time = max(_news_timestamp(item[1]["published"]) for item in confirmations)
+                latest = [item for item in confirmations if _news_timestamp(item[1]["published"]) == latest_time]
+                if len(latest) != 1:
+                    news_sections.append(f"STARTING QB ROLE CONFLICT — {team_name}: equally dated reports name different starters; current starter unresolved.")
+                    continue
+                player_name, confirmation = latest[0]
+                matching_reports = [
+                    item for item in injury_statuses
+                    if item.get("team") == team_name
+                    and str(item.get("player", "")).casefold() == player_name.casefold()
+                ]
+                superseded_reports = [
+                    item for item in matching_reports
+                    if _is_newer_full_timestamp(confirmation["published"], str(item.get("report_date") or ""))
+                ]
+                if len(superseded_reports) != len(matching_reports):
                     news_sections.append(
-                        f"CONFIRMED STARTING QB ROLE — {team_name}: {player_name} "
-                        f"named to start in dated team news ({confirmation['published']}): "
-                        f"{confirmation['headline']}. This supersedes the older "
-                        f"{latest_report.get('status')} injury-feed entry dated "
-                        f"{latest_report.get('report_date')}."
+                        f"STARTING QB ROLE CONFLICT — {team_name}: latest dated team news names {player_name} "
+                        f"({confirmation['published']}: {confirmation['headline']}), but a current injury-feed "
+                        "report cannot be safely superseded. Starter unresolved; do not promote an older announcement."
                     )
+                    continue
+                confirmed_starting_qbs[team_name] = player_name
+                confirmation_text = (
+                    f"CONFIRMED STARTING QB ROLE — {team_name}: {player_name} "
+                    f"named to start in dated team news ({confirmation['published']}): "
+                    f"{confirmation['headline']}."
+                )
+                if superseded_reports:
+                    superseded_ids = {id(item) for item in superseded_reports}
+                    injury_statuses[:] = [item for item in injury_statuses if id(item) not in superseded_ids]
+                    latest_report = max(superseded_reports, key=lambda item: str(item.get("report_date") or ""))
+                    confirmation_text += (f" This supersedes the older {latest_report.get('status')} "
+                                          f"injury-feed entry dated {latest_report.get('report_date')}.")
+                news_sections.append(confirmation_text)
 
             if confirmed_starting_qbs:
                 confirmed_names = {

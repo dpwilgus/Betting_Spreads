@@ -708,6 +708,67 @@ class LiveResearchTests(unittest.TestCase):
         self.assertNotIn("Older status", result["research_text"])
         self.assertIn("https://example.test/qb-news", [source["url"] for source in result["sources"]])
 
+    def test_latest_starter_conflicting_with_date_only_out_does_not_promote_older_qb(self):
+        summary = {"header": {"competitions": [{"competitors": [
+            {"team": {"id": "1", "displayName": "Away"}},
+            {"team": {"id": "2", "displayName": "Home"}},
+        ]}]}}
+        roster = (
+            {"id": "10", "name": "Aaron Older", "position": "QB"},
+            {"id": "11", "name": "Brett Newer", "position": "QB"},
+        )
+        articles = [
+            {"headline": "Aaron Older will start against Home this Sunday",
+             "published": "2026-11-12T16:00:00Z", "url": "https://example.test/older"},
+            {"headline": "Brett Newer will start against Home this Sunday",
+             "published": "2026-11-13T16:00:00Z", "url": "https://example.test/newer"},
+        ]
+        with patch("live_research._get_json", return_value=summary), patch(
+            "live_research._team_roster_players", side_effect=[roster, ()]), patch(
+            "live_research._team_depth_chart", return_value={}), patch(
+            "live_research._player_gamelog", return_value={"games_available": 1}), patch(
+            "live_research._core_team_injuries", side_effect=[[
+                {"player": "Brett Newer", "position": "QB", "status": "Out", "report_date": "2026-11-13"}
+            ], []]), patch("live_research._team_news", side_effect=[{"articles": articles}, {"articles": []}]), patch(
+            "live_research._team_statistics", return_value={"team": "Team"}):
+            result = collect_game_research({"event_id": "event-conflict", "Away Team": "Away", "Home Team": "Home",
+                                          "away_team_id": "1", "home_team_id": "2"})
+        self.assertNotIn("Away", result["confirmed_starting_qbs"])
+        self.assertTrue(any(item["player"] == "Brett Newer" and item["status"] == "Out"
+                            for item in result["injury_statuses"]))
+        self.assertIn("STARTING QB ROLE CONFLICT — Away", result["research_text"])
+        self.assertNotIn("CONFIRMED STARTING QB ROLE — Away", result["research_text"])
+
+    def test_latest_confirmation_selected_even_when_feed_is_out_of_order(self):
+        reports = [
+            {"headline": "Aaron Older will start against Home", "published": "2026-11-12T16:00:00Z"},
+            {"headline": "Aaron Older will start against Home", "published": "2026-11-13T18:00:00+00:00"},
+        ]
+        result = _confirmed_starting_qb_news("Aaron Older", reports, opponent_name="Home")
+        self.assertEqual(result["published"], "2026-11-13T18:00:00+00:00")
+
+    def test_injury_subject_uses_verified_identity_outside_roster_without_becoming_prop_candidate(self):
+        summary = {"header": {"competitions": [{"competitors": [
+            {"team": {"id": "1", "displayName": "Away"}},
+            {"team": {"id": "2", "displayName": "Home"}},
+        ]}]}}
+        roster = ({"id": "12", "name": "Healthy Receiver", "position": "WR"},)
+        report = {"player": "Injured Receiver", "athlete_id": "42", "position": "WR",
+                  "status": "Out", "report_date": "2026-11-13"}
+        with patch("live_research._get_json", return_value=summary), patch(
+            "live_research._team_roster_players", side_effect=[roster, ()]), patch(
+            "live_research._team_depth_chart", return_value={}), patch(
+            "live_research._player_gamelog", return_value={"games_available": 4}) as logs, patch(
+            "live_research._core_team_injuries", side_effect=[[report], []]), patch(
+            "live_research._team_news", side_effect=[{"articles": []}, {"articles": []}]), patch(
+            "live_research._team_statistics", return_value={"team": "Team"}):
+            result = collect_game_research({"event_id": "event-injured", "Away Team": "Away", "Home Team": "Home",
+                                           "away_team_id": "1", "home_team_id": "2", "season": 2026})
+        self.assertIn("42", [call.args[0] for call in logs.call_args_list])
+        self.assertNotIn("Injured Receiver", [p["name"] for p in result["selected_player_candidates"]["Away"]])
+        self.assertIn("ESPN injury-subject game log — Injured Receiver", [source["title"] for source in result["sources"]])
+        self.assertIn("injury-subject workload evidence only; not a prop candidate", result["research_text"])
+
     def test_transient_player_log_error_is_retried_once(self):
         from live_research import _fetch_player_gamelog
 
