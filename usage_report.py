@@ -1,6 +1,7 @@
 """Summarize local OpenAI API usage telemetry without estimating provider charges."""
 from __future__ import annotations
 
+import argparse
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -73,8 +74,19 @@ def summarize(records: list[dict]) -> dict:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("all", "original", "context"), default="all")
+    parser.add_argument("--matchup", help="Filter to one exact matchup (case insensitive).")
+    parser.add_argument("--since", help="Only records on or after this ISO UTC date/time.")
+    args = parser.parse_args()
     path = usage_log_path()
     records = load_records(path)
+    if args.mode != "all":
+        records = [r for r in records if bool(r.get("independent_context_enabled")) == (args.mode == "context")]
+    if args.matchup:
+        records = [r for r in records if str(r.get("matchup", "")).casefold() == args.matchup.casefold()]
+    if args.since:
+        records = [r for r in records if str(r.get("recorded_at", "")) >= args.since]
     summary = summarize(records)
     print(f"Usage ledger: {path}")
     print(f"Successful API responses recorded: {summary['response_count']}")

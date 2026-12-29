@@ -23,6 +23,7 @@ from openpyxl.utils import get_column_letter
 
 from ai_analysis import analyze_game, get_api_key
 from game_selector import select_games_gui
+from paid_context import ContextCollector
 
 ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
 HEADERS = {"User-Agent": "Betting-Spreads/2.0 (NFL matchup analysis exporter)"}
@@ -100,6 +101,13 @@ def extract_games(data: dict) -> tuple[list[dict], object, object]:
         games.append({
             "Game Date (ET)": kickoff_text,
             "event_start_utc": kickoff,
+            "event_id": event.get("id"),
+            "away_team_id": away.get("team", {}).get("id"),
+            "home_team_id": home.get("team", {}).get("id"),
+            "season": season, "week": week,
+            "season_type": (event.get("season") or data.get("season") or {}).get("type"),
+            "venue": competition.get("venue") or {},
+            "scoreboard_url": ESPN_URL,
             "Away Team": away.get("team", {}).get("displayName", "Away team"),
             "Home Team": home.get("team", {}).get("displayName", "Home team"),
             "Betting Line": details,
@@ -306,12 +314,33 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     if not analysis.get("injury_news_impact"):
         sheet.append(["No top-impact news returned, or older cached analysis."])
 
+    if "independent_context" in analysis:
+        context = analysis.get("independent_context") or {}
+        row = sheet.max_row + 2
+        sheet.cell(row, 1, "INDEPENDENT WEATHER AND STARTER-REST EVIDENCE")
+        sheet.cell(row, 1).font = white_bold
+        sheet.cell(row, 1).fill = navy
+        sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=10)
+        weather = context.get("weather") or {}
+        lines = ["As of: " + str(context.get("as_of", "Unavailable")),
+                 "Weather: " + str(weather.get("conditions", "Unavailable")),
+                 str(weather.get("implications", ""))]
+        for team in context.get("starter_rest", []):
+            lines.append(str(team["team"]) + ": " + str(team["status"]))
+            for report in team.get("reports", []):
+                lines.append(f"{report['level']}: {report['player']} — {report['text']} ({report['published'] or 'standings snapshot'})")
+        for line in lines:
+            row += 1
+            sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=10)
+            sheet.cell(row, 1, line).alignment = Alignment(wrap_text=True, vertical="top")
+            sheet.row_dimensions[row].height = 42
+
     source_row = sheet.max_row + 2
     sheet.cell(source_row, 1, "RESEARCH SOURCES")
     sheet.cell(source_row, 1).font = white_bold
     sheet.cell(source_row, 1).fill = navy
     sheet.merge_cells(start_row=source_row, start_column=1, end_row=source_row, end_column=10)
-    sources = analysis.get("sources", [])
+    sources = analysis.get("sources", []) + (analysis.get("independent_context") or {}).get("sources", [])
     if not sources:
         sheet.cell(source_row + 1, 1, "No source URLs were returned by the research tool.")
     for offset, source in enumerate(sources, 1):
@@ -369,7 +398,8 @@ def write_overall(workbook, games, analyses):
     sheet.freeze_panes = "A3"
 
 def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object) -> Path:
-    output = application_directory() / "NFL_Weekly_Matchups.xlsx"
+    experimental = any(game.get("independent_context_enabled") for game in games)
+    output = application_directory() / ("NFL_Weekly_Matchups_Context.xlsx" if experimental else "NFL_Weekly_Matchups.xlsx")
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Weekly Matchups"
@@ -474,6 +504,8 @@ def _analysis_cache_path(game: dict) -> Path:
         str(game.get("Home Team", "")),
         str(game.get("Game Date (ET)", "")),
     ))
+    if game.get("independent_context_enabled"):
+        identity += "|independent-context-v1"
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return application_directory() / "analysis_cache" / f"{digest}.json"
 
@@ -623,6 +655,9 @@ def main() -> int:
         modes.add_argument("--reuse-cache", action="store_true")
         modes.add_argument("--refresh-incomplete", action="store_true")
         parser.add_argument("--no-gui", action="store_true")
+        parser.add_argument("--independent-context", action="store_true",
+                            help="Experiment: add public weather and starter-rest evidence; separate workbook/cache.")
+        parser.add_argument("--matchup", help="Analyze one exact Away Team at Home Team to limit API usage.")
         args = parser.parse_args()
         reuse_cache = args.reuse_cache
         refresh_incomplete = args.refresh_incomplete
@@ -630,8 +665,15 @@ def main() -> int:
         games, season, week = extract_games(data)
         weekly_slate = [{key: game.get(key) for key in ("Away Team", "Home Team", "Betting Line", "Game Status", "event_start_utc")} for game in games]
         games = [game for game in games if not game_is_no_longer_pregame(game)]
+        if args.matchup:
+            games = [game for game in games if f"{game['Away Team']} at {game['Home Team']}".casefold() == args.matchup.strip().casefold()]
+            if not games:
+                raise RuntimeError("No upcoming matchup matches --matchup.")
         for game in games:
             game["weekly_slate"] = weekly_slate
+            if args.independent_context:
+                game["independent_context_enabled"] = True
+        collector = ContextCollector() if args.independent_context and not reuse_cache else None
         weekly_research = None if reuse_cache else _load_weekly_research(season, week, weekly_slate)
         weekly_research_attempted = weekly_research is not None
         if not games:
@@ -685,6 +727,7 @@ def main() -> int:
                             analysis = analyze_game(
                                 game, api_key, weekly_research=weekly_research,
                                 collect_weekly_research=collect_weekly_research,
+                                **({"independent_context": collector.collect(game)} if collector else {}),
                             )
                             if collect_weekly_research:
                                 candidate_research = analysis.get("weekly_research")
@@ -698,6 +741,7 @@ def main() -> int:
                         analysis = analyze_game(
                             game, api_key, weekly_research=weekly_research,
                             collect_weekly_research=collect_weekly_research,
+                            **({"independent_context": collector.collect(game)} if collector else {}),
                         )
                         if collect_weekly_research:
                             candidate_research = analysis.get("weekly_research")

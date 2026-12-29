@@ -95,3 +95,32 @@ Push a version tag (for example, `v2.0.0`) to trigger GitHub Actions. It builds 
 git tag v2.0.0
 git push origin v2.0.0
 ```
+
+### Optional paid-context experiment (not the default)
+`--independent-context` adds an independent, timestamped public ESPN standings,
+team-news/current-roster and venue check plus an Open-Meteo kickoff forecast
+where supported. Clinching alone is never a starter-rest decision. Outdoor
+forecasts are conditional on roof/exposure; public source failures leave the
+original AI research available. No Odds API key or additional paid AI call is
+used for the supplemental context. The model, reasoning effort, JSON schema,
+existing market verification instructions and web search remain unchanged.
+This adds input tokens and may save duplicate searches, but savings and
+prediction quality are **not established** until measured on paired live runs.
+
+Use a single upcoming matchup for a controlled (paid) comparison, retaining
+both workbooks. Run both close together before kickoff, with the same model
+and comparable shared weekly research. The second run uses a separate cache
+key and `NFL_Weekly_Matchups_Context.xlsx`; the original workbook is unchanged.
+
+```bash
+python main.py --no-gui --matchup "Away Team at Home Team"
+python main.py --no-gui --matchup "Away Team at Home Team" --independent-context
+python usage_report.py --mode original --matchup "Away Team at Home Team" --since YYYY-MM-DD
+python usage_report.py --mode context --matchup "Away Team at Home Team" --since YYYY-MM-DD
+```
+
+Review completeness, exact quotes and cited sources, freshness, injury and
+starter-rest handling, and contextual rationale before considering any
+default change. Compare tokens, cached input and web-search telemetry with
+actual API billing; search call items are not a price estimate. Record future
+outcomes against frozen pregame selections rather than tuning on one week.
