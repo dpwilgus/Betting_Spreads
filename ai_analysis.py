@@ -2408,7 +2408,7 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
         "research_based_picks": picks, "research_based_touchdown_scorers": scorers,
         "injury_impact": impacts, "data_gaps": _prioritize_data_gaps(gaps + injury_gaps + prop_gaps, 5),
-        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 31,
+        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 32,
         "starter_rest_context": rest_context,
         "research_baseline_picks": baseline_picks, "research_baseline_touchdown_scorers": baseline_scorers,
         "research_availability_contingencies": sum(bool(p.get("availability_contingency")) for p in picks + scorers),

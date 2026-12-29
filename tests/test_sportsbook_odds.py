@@ -1,8 +1,9 @@
 import unittest
 import io
+from http.client import IncompleteRead
 import urllib.error
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import sportsbook_odds
 
@@ -192,7 +193,7 @@ class OddsApiMarketTests(unittest.TestCase):
              patch.object(sportsbook_odds, "_known_remaining_credits", return_value=100), \
              patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 0), \
              patch.object(sportsbook_odds, "_save_quota_state"), \
-             patch.object(sportsbook_odds, "_save_cache"), \
+             patch.object(sportsbook_odds, "_save_cache", side_effect=OSError("disk full")), \
              patch.object(sportsbook_odds, "_request_json", side_effect=responses) as request:
             result = sportsbook_odds.fetch_event_quotes(
                 game,
@@ -202,6 +203,7 @@ class OddsApiMarketTests(unittest.TestCase):
         requested = request.call_args_list[2].args[1]["markets"]
         self.assertEqual(requested, "h2h,spreads,player_pass_yds,player_anytime_td")
         self.assertEqual(len(result["quotes"]), 3)
+        self.assertIn("cache_persistence_warning", result)
         self.assertEqual(result["requested_markets"], [
             "h2h", "spreads", "player_pass_yds", "player_anytime_td",
         ])
@@ -407,6 +409,54 @@ class OddsApiMarketTests(unittest.TestCase):
             self.assertEqual(result["status"], "quota_exhausted")
         finally:
             sportsbook_odds.reset_odds_api_run_state()
+
+    def test_failed_market_discovery_requires_fresh_balance_before_fallback(self):
+        game = {"Away Team": "Seattle Seahawks", "Home Team": "Philadelphia Eagles",
+                "event_start_utc": "2026-12-19T22:00:00Z"}
+        events = [{"id": "event", "away_team": "Seattle Seahawks", "home_team": "Philadelphia Eagles",
+                   "commence_time": "2026-12-19T22:00:00Z"}]
+        for status, expected, count in [
+                ({"status": "live", "requests_remaining": 26}, "reserve_protected", 2),
+                ({"status": "stale_or_unavailable", "requests_remaining": 100}, "balance_unavailable", 2),
+                ({"status": "live", "requests_remaining": 100}, "fetched", 3)]:
+            with self.subTest(status=status), \
+                 patch.object(sportsbook_odds, "_BALANCE_REQUIRES_REFRESH", False), \
+                 patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+                 patch.object(sportsbook_odds, "_load_fresh_cache", return_value=None), \
+                 patch.object(sportsbook_odds, "_known_remaining_credits", return_value=100), \
+                 patch.object(sportsbook_odds, "_ODDS_API_RESERVE_CREDITS", 25), \
+                 patch.object(sportsbook_odds, "get_credit_status", return_value=status) as refresh, \
+                 patch.object(sportsbook_odds, "_save_quota_state"), \
+                 patch.object(sportsbook_odds, "_save_cache", side_effect=OSError("disk full")), \
+                 patch.object(sportsbook_odds, "_request_json", side_effect=[(events, {}), IncompleteRead(b"{}", 1), ({}, {})]) as request:
+                result = sportsbook_odds.fetch_event_quotes(game, ("h2h", "spreads"))
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(request.call_count, count)
+                refresh.assert_called_once_with(refresh=True)
+                if expected == "fetched":
+                    self.assertIn("cache_persistence_warning", result)
+
+    def test_charged_truncated_response_records_headers_and_usage(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {"X-Requests-Remaining": "36", "X-Requests-Used": "64", "X-Requests-Last": "1"}
+        response.read.side_effect = IncompleteRead(b"{}", 1)
+        with patch.object(sportsbook_odds, "get_api_key", return_value="test-key"), \
+             patch.object(sportsbook_odds.urllib.request, "urlopen", return_value=response), \
+             patch.object(sportsbook_odds, "_save_quota_state") as save, \
+             patch.object(sportsbook_odds, "_RUN_USAGE", {"requests": 0, "credits_used": 0}):
+            with self.assertRaises(IncompleteRead):
+                sportsbook_odds._request_json("/sports/americanfootball_nfl/events/event/markets")
+            self.assertEqual(sportsbook_odds.get_run_usage_stats()["credits_used"], 1)
+            self.assertEqual(sportsbook_odds.get_run_usage_stats()["requests_remaining"], 36)
+            save.assert_called_once_with({"x-requests-remaining": "36", "x-requests-used": "64", "x-requests-last": "1"})
+
+    def test_uncertain_balance_never_uses_old_cached_preflight(self):
+        with patch.object(sportsbook_odds, "_BALANCE_REQUIRES_REFRESH", True), \
+             patch.object(sportsbook_odds, "get_credit_status", return_value={"status": "stale_or_unavailable", "requests_remaining": 100}), \
+             patch.object(sportsbook_odds, "_load_quota_state") as old:
+            self.assertIsNone(sportsbook_odds._known_remaining_credits())
+            old.assert_not_called()
 
     def test_event_matching_uses_both_teams(self):
         game = {

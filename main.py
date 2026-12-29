@@ -26,7 +26,7 @@ from ai_analysis import analyze_game
 from research_matchup_ai import ORIGIN_LABELS
 from game_level_stats import build_statistical_game_analysis
 from live_research import collect_game_research, reset_research_cache, _get_json
-from research_history import DB_NAME, record_pregame, settle_pending, history_rows, summarize
+from research_history import DB_NAME, record_pregame, settle_pending, history_rows, summarize, summarize_by_week
 from ai_providers import ensure_configured, get_provider_usage_stats, reset_provider_run_state
 from sportsbook_odds import (
     fetch_event_quotes, PASS1_MARKETS, PASS2_TD_MARKETS, SUPPLEMENTAL_PLAYER_MARKETS, GAME_MARKETS,
@@ -966,10 +966,10 @@ def _write_history_sheet(workbook: Workbook, rows: list[dict], standalone: bool 
     sheet.merge_cells("A2:K3")
     sheet["A2"].alignment = Alignment(wrap_text=True, vertical="top")
     sheet.row_dimensions[2].height = 42
-    sheet.append(["Strategy", "Analysis version", "Market", "Hits", "Misses", "Pushes", "Voids",
-                  "Conditional review", "Unresolved", "Pending", "Observed hit rate"])
-    for cell in sheet[4]:
-        _style_header(cell)
+    summary_headers = ["Strategy", "Analysis version", "Market", "Hits", "Misses", "Pushes", "Voids",
+                       "Conditional review", "Unresolved", "Pending", "Observed hit rate"]
+    for col, label in enumerate(summary_headers, 1):
+        _style_header(sheet.cell(4, col, label))
     summary = summarize(rows)
     for values in summary:
         sheet.append(values)
@@ -977,6 +977,15 @@ def _write_history_sheet(workbook: Workbook, rows: list[dict], standalone: bool 
     if not summary:
         sheet.append(["No pregame snapshots recorded yet. Results will populate after eligible games finish."])
         sheet.merge_cells(start_row=5, start_column=1, end_row=5, end_column=11)
+    if rows:
+        sheet.append([])
+        sheet.append(["WEEKLY PERFORMANCE BY STRATEGY"])
+        sheet.append(["Season", "Week", *summary_headers])
+        for cell in sheet[sheet.max_row]:
+            _style_header(cell)
+        for values in summarize_by_week(rows):
+            sheet.append(values)
+            sheet.cell(sheet.max_row, 13).number_format = "0.0%"
     sheet.append([])
     sheet.append(["FROZEN SELECTIONS AND FINAL RESULTS"])
     sheet.append(["Season", "Week", "Matchup", "Kickoff UTC", "Captured UTC", "Version", "Strategy",
@@ -1303,7 +1312,14 @@ def main() -> int:
             workbook = Workbook()
             _write_history_sheet(workbook, rows, standalone=True)
             workbook.save(output)
-            print(f"Research history: {len(rows)} frozen selections; {settled} newly graded; {errors} result requests failed.\nSaved to: {output}\nNo AI or Odds API requests made.")
+            print(f"Research history: {len(rows)} frozen selections; {settled} newly graded; {errors} result requests failed.")
+            for season, week, strategy, version, market, hits, misses, pushes, voids, conditional, unresolved, pending, rate in summarize_by_week(rows):
+                if market == "All":
+                    rate_text = f"{rate:.1%}" if rate is not None else "not yet available"
+                    print(f"Season {season} Week {week} | {strategy} (v{version}): "
+                          f"{hits} hits, {misses} misses, {pushes} pushes, {voids} voids, "
+                          f"{conditional} conditional reviews, {unresolved} unresolved, {pending} pending; hit rate {rate_text}")
+            print(f"Saved to: {output}\nNo AI or Odds API requests made.")
             return 0
         reuse_cache = "--reuse-cache" in sys.argv[1:]
         refresh_incomplete = "--refresh-incomplete" in sys.argv[1:]

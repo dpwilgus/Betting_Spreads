@@ -6,6 +6,7 @@ Forecasts are optional and failures cannot stop the matchup analysis.
 from __future__ import annotations
 
 import json
+from http.client import HTTPException
 import math
 import re
 import ssl
@@ -277,7 +278,7 @@ def game_weather_context(game: dict, research: dict, *, fetch=None, now=None) ->
                     context["adverse"] = adverse and exposure == "outdoor"
                     context["implications"] = impact if exposure == "outdoor" else "If exposed: " + impact + " Confirm roof/field exposure before applying."
                     return context
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
             pass  # Public weather coverage is optional; fall back to ESPN evidence.
     snapshot = info.get("weather") or game.get("weather") or {}
     if isinstance(snapshot, dict):

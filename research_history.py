@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 import re
 import sqlite3
@@ -119,8 +120,8 @@ def _final(payload, event_id):
     status = (game.get("status") or {}).get("type") or {}
     return (str(game.get("id") or (payload.get("header") or {}).get("id")) == event_id
             and status.get("completed") is True and status.get("state") == "post"
-            and (str(status.get("name", "")).upper() == "STATUS_FINAL" or
-                 str(status.get("description", "")).casefold() == "final"))
+            and (str(status.get("name", "")).upper() in {"STATUS_FINAL", "STATUS_FINAL_OVERTIME"} or
+                 bool(re.fullmatch(r"final(?:\s*/\s*ot)?", str(status.get("description", "")).casefold()))))
 
 
 STAT_LABELS = {
@@ -246,7 +247,7 @@ def settle_pending(path, fetch_json, now=None, limit=32):
     """One final summary per pending event; retry unresolved data on later runs."""
     now = now or datetime.now(timezone.utc)
     count = failures = 0
-    with closing(_connect(path)) as conn, conn:
+    with closing(_connect(path)) as conn:
         events = conn.execute("""SELECT s.event_id,MIN(s.kickoff) AS kickoff FROM snapshots s
             JOIN selections p ON p.snapshot_id=s.id WHERE p.outcome IN ('Pending','Unresolved')
             AND s.kickoff <= ? GROUP BY s.event_id
@@ -259,12 +260,18 @@ def settle_pending(path, fetch_json, now=None, limit=32):
                     continue
                 picks = conn.execute("""SELECT p.* FROM selections p JOIN snapshots s ON s.id=p.snapshot_id
                     WHERE s.event_id=? AND p.outcome IN ('Pending','Unresolved')""", (event["event_id"],)).fetchall()
-                for pick in picks:
-                    outcome, actual = grade_selection(payload, pick)
-                    conn.execute("UPDATE selections SET outcome=?,actual=?,result_source=?,graded_at=? WHERE id=?",
-                                 (outcome, actual, url, now.isoformat(), pick["id"]))
-                    count += outcome != "Unresolved"
-            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+                # Stage the whole event before writing. An incomplete/malformed
+                # response must not commit a partially graded set of selections.
+                grades = [(pick["id"], *grade_selection(payload, pick)) for pick in picks]
+                newly_graded = 0
+                with conn:
+                    for pick_id, outcome, actual in grades:
+                        cursor = conn.execute("""UPDATE selections SET outcome=?,actual=?,result_source=?,graded_at=?
+                            WHERE id=? AND outcome IN ('Pending','Unresolved')""",
+                            (outcome, actual, url, now.isoformat(), pick_id))
+                        newly_graded += cursor.rowcount if outcome != "Unresolved" else 0
+                count += newly_graded
+            except (OSError, HTTPException, RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError):
                 failures += 1
     return count, failures
 
@@ -279,7 +286,10 @@ def history_rows(path):
 def summarize(rows):
     buckets = defaultdict(Counter)
     for row in rows:
-        for market in ("All", row["market"]):
+        market_groups = ("All", row["market"])
+        if row["market"] != "player_anytime_td":
+            market_groups += ("All player props",)
+        for market in market_groups:
             buckets[(row["strategy"], row["version"], market)][row["outcome"]] += 1
     results = []
     for (strategy, version, market), counts in sorted(buckets.items()):
@@ -288,3 +298,16 @@ def summarize(rows):
                         counts["Review (conditional)"], counts["Unresolved"], counts["Pending"],
                         wins/(wins+losses) if wins+losses else None])
     return results
+
+
+def summarize_by_week(rows):
+    """Keep weekly results separate by season, version, and strategy."""
+    weeks = defaultdict(list)
+    for row in rows:
+        weeks[(row["season"], row["week"])].append(row)
+    output = []
+    for (season, week), items in sorted(weeks.items(), key=lambda kv: tuple(int(v) if str(v).isdigit() else -1 for v in kv[0]), reverse=True):
+        for summary in summarize(items):
+            if summary[2] in {"All", "All player props", "player_anytime_td"}:
+                output.append([season, week, *summary])
+    return output

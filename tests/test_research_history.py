@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch, Mock
 import unittest
 
 import main
-from research_history import record_pregame, history_rows, settle_pending, grade_selection, summarize
+from research_history import record_pregame, history_rows, settle_pending, grade_selection, summarize, summarize_by_week
 
 BEFORE = datetime(2026, 12, 26, 18, tzinfo=timezone.utc)
 AFTER = datetime(2026, 12, 28, 18, tzinfo=timezone.utc)
@@ -63,6 +64,51 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(workbook.active.title, "Historical Results")
             self.assertTrue(any(cell.hyperlink and "summary?event=12345" in cell.hyperlink.target
                                 for line in workbook.active for cell in line))
+
+    def test_history_handles_truncated_summary_and_continues_to_other_games(self):
+        with TemporaryDirectory() as directory:
+            db = Path(directory) / "history.sqlite3"
+            record_pregame(db, GAME, ANALYSIS, 2026, 16, BEFORE)
+            record_pregame(db, {**GAME, "event_id": "23456"}, ANALYSIS, 2026, 16, BEFORE)
+            def fetch(url):
+                if url.endswith("12345"):
+                    raise IncompleteRead(b"{}", 1)
+                payload = final_boxscore()
+                payload["header"]["competitions"][0]["id"] = "23456"
+                return payload
+            self.assertEqual(settle_pending(db, fetch, AFTER), (4, 1))
+            self.assertEqual(sum(p["outcome"] == "Pending" for p in history_rows(db)), 4)
+            self.assertEqual(settle_pending(db, Mock(return_value=final_boxscore()), AFTER), (4, 0))
+
+    def test_malformed_event_leaves_all_selections_pending(self):
+        with TemporaryDirectory() as directory:
+            db = Path(directory) / "history.sqlite3"
+            record_pregame(db, GAME, ANALYSIS, 2026, 16, BEFORE)
+            with patch("research_history.grade_selection", side_effect=[("Hit", 66), ValueError("malformed")]):
+                self.assertEqual(settle_pending(db, Mock(return_value=final_boxscore()), AFTER), (0, 1))
+            self.assertTrue(all(p["outcome"] == "Pending" for p in history_rows(db)))
+
+    def test_final_overtime_and_weekly_breakdowns(self):
+        with TemporaryDirectory() as directory:
+            db = Path(directory) / "history.sqlite3"
+            record_pregame(db, GAME, ANALYSIS, 2026, 16, BEFORE)
+            record_pregame(db, {**GAME, "event_id": "23456"}, {**ANALYSIS, "analysis_version": 32}, 2026, 17, BEFORE)
+            payload = final_boxscore()
+            payload["header"]["competitions"][0]["status"]["type"]["name"] = "STATUS_FINAL_OVERTIME"
+            self.assertEqual(settle_pending(db, Mock(return_value=payload), AFTER), (4, 0))
+            rows = history_rows(db)
+            weekly = summarize_by_week(rows)
+            totals = {(r[1], r[2], r[3], r[4]): r[-1] for r in weekly}
+            self.assertEqual(totals[("16", "AI-assisted", "31", "All")], 1)
+            self.assertEqual(totals[("16", "Paired baseline", "31", "All player props")], 0)
+            self.assertIsNone(totals[("17", "AI-assisted", "32", "All")])
+            workbook = main.Workbook()
+            main._write_history_sheet(workbook, rows, standalone=True)
+            sheet = workbook.active
+            self.assertEqual(sheet["A4"].value, "Strategy")
+            self.assertEqual(sheet["K4"].value, "Observed hit rate")
+            self.assertIn("A2:K3", [str(x) for x in sheet.merged_cells.ranges])
+            self.assertTrue(any(row[0] == "WEEKLY PERFORMANCE BY STRATEGY" for row in sheet.values))
 
     def test_standalone_is_not_paired_and_no_backfill(self):
         with TemporaryDirectory() as directory:

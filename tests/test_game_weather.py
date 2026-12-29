@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 from unittest.mock import Mock
 from game_weather import game_weather_context, prop_weather_risk
 from research_props import _touchdown_profile
@@ -56,6 +57,11 @@ class GameWeatherTests(unittest.TestCase):
         self.assertFalse(result["adverse"])
         self.assertIn("unavailable", result["conditions"])
 
+    def test_truncated_weather_response_uses_optional_fallback(self):
+        result = game_weather_context(GAME, {}, fetch=Mock(side_effect=IncompleteRead(b"{}", 1)), now=NOW)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertFalse(result["adverse"])
+
     def test_past_kickoff_is_not_a_forecast(self):
         fetch = Mock()
         result = game_weather_context(GAME, {}, fetch=fetch, now=KICKOFF + timedelta(hours=1))
@@ -87,6 +93,29 @@ class TouchdownEvidenceTests(unittest.TestCase):
         self.assertEqual(td["recent_sample"], 3)
         self.assertTrue(td["partial_categories"])
         self.assertEqual(td["scoring_categories"], ["receivingTouchdowns"])
+
+    def test_sparse_secondary_category_preserves_all_primary_games(self):
+        usage = {"games_available": 10,
+                 "season": {"receivingTargets": 80, "receivingTouchdowns": 5,
+                            "rushingAttempts": 0, "rushingTouchdowns": 0},
+                 "recent": [{"stats": {"receivingTargets": 8, "receivingTouchdowns": 1}},
+                            {"stats": {"receivingTargets": 0, "receivingTouchdowns": 0,
+                                       "rushingAttempts": 0, "rushingTouchdowns": 0}},
+                            {"stats": {"receivingTargets": 8, "receivingTouchdowns": 2}}]}
+        td = _touchdown_profile(usage, "WR")
+        self.assertEqual(td["recent_games_scored"], 2)
+        self.assertEqual(td["recent_sample"], 3)
+        self.assertAlmostEqual(td["recent_opportunities"], 5.33)
+        self.assertEqual(td["scoring_categories"], ["receivingTouchdowns"])
+        self.assertEqual(td["opportunity_categories"], ["receivingTargets"])
+        self.assertTrue(td["partial_categories"])
+        # Complete secondary coverage still uses the combined scoring and volume.
+        for item in usage["recent"]:
+            item["stats"].update(rushingAttempts=1, rushingTouchdowns=1)
+        td = _touchdown_profile(usage, "WR")
+        self.assertEqual(td["recent_games_scored"], 3)
+        self.assertEqual(td["recent_sample"], 3)
+        self.assertAlmostEqual(td["recent_opportunities"], 6.33)
 
     def test_scoring_counts_are_documented_categories(self):
         usage = {"games_available": 10,
