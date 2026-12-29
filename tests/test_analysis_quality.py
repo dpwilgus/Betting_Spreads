@@ -138,6 +138,56 @@ class AnalysisQualityTests(unittest.TestCase):
         self.assertEqual(len(data["picks"]), 1)
         self.assertEqual(gaps, [])
 
+    def test_combined_passing_markets_use_all_numeric_components(self):
+        from prop_averages import format_per_game_average
+        for description, market, point in (
+            ("passing plus rushing yards", "player_pass_rush_yds", 210.5),
+            ("passing, rushing and receiving yards", "player_pass_rush_reception_yds", 230.5),
+        ):
+            with self.subTest(market=market):
+                def response():
+                    return {"picks": [{"market_type": "Player Prop", "player_or_team": "Player A",
+                                       "bet_description": f"Over {point} {description}", "play_threshold": f"Over {point}"}]}
+                usage = {"playera": {"games_available": 10,
+                    "season": {"passingYards": 2000, "rushingYards": 200, "receivingYards": 200},
+                    "recent": [{"stats": {"passingYards": 200, "rushingYards": 20, "receivingYards": 20}}]}}
+                data = response()
+                self.assertEqual(_filter_player_props_by_usage(data, usage), [])
+                self.assertEqual(len(data["picks"]), 1)
+                self.assertIn("220.0" if market == "player_pass_rush_yds" else "240.0",
+                              format_per_game_average("Player A", market, usage))
+                usage["playera"]["season"]["passingYards"] = "-"
+                data = response()
+                self.assertTrue(_filter_player_props_by_usage(data, usage))
+                self.assertEqual(data["picks"], [])
+                self.assertEqual(format_per_game_average("Player A", market, usage), "Not available")
+
+    def test_spaced_period_abbreviations_cannot_match_full_game_quotes(self):
+        from ai_analysis import _filter_partial_period_game_picks
+        quote = self._gibbs_quote(50.5)
+        for marker in ("1 H", "Q 1", "2 H", "3 Q"):
+            with self.subTest(marker=marker):
+                pick = self._prop_pick(50.5)
+                pick["bet_description"] += " (" + marker + ")"
+                self.assertIsNone(_best_matching_quote(pick, [quote]))
+                for market_type, filter_picks in (("Player Prop", _filter_partial_period_player_props),
+                                                  ("Game Prop", _filter_partial_period_game_picks)):
+                    data = {"picks": [dict(pick, market_type=market_type)]}
+                    self.assertTrue(filter_picks(data))
+                    self.assertEqual(data["picks"], [])
+        self.assertIsNotNone(_best_matching_quote(self._prop_pick(50.5), [quote]))
+
+    def test_hash_rank_requires_explicit_source(self):
+        for claim in ("#1 pass defense.", "Buffalo has the #1 pass defense."):
+            with self.subTest(claim=claim):
+                data = {"summary": claim + " Recent results improved."}
+                self.assertTrue(_remove_unsupported_league_rank_claims(data, "Passing yards allowed: 220."))
+                self.assertNotIn("#1", data["summary"])
+                self.assertIn("Recent results improved.", data["summary"])
+                data = {"summary": claim}
+                self.assertEqual(_remove_unsupported_league_rank_claims(data, claim), [])
+                self.assertEqual(data["summary"], claim)
+
     def test_period_specific_player_prop_cannot_match_full_game_quote(self):
         pick = {
             "market_type": "Player Prop",

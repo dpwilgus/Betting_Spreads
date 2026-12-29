@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import ssl
 import sys
+import tempfile
 import traceback
 import urllib.error
 import urllib.request
@@ -22,13 +24,15 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
 
 from ai_analysis import analyze_game
+from research_matchup_ai import ORIGIN_LABELS
 from game_level_stats import build_statistical_game_analysis
-from live_research import collect_game_research, reset_research_cache
+from live_research import collect_game_research, reset_research_cache, _get_json
+from research_history import DB_NAME, record_pregame, settle_pending, history_rows, summarize, summarize_by_week
 from ai_providers import ensure_configured, get_provider_usage_stats, reset_provider_run_state
 from sportsbook_odds import (
     fetch_event_quotes, PASS1_MARKETS, PASS2_TD_MARKETS, SUPPLEMENTAL_PLAYER_MARKETS, GAME_MARKETS,
     summarize_quotes, ensure_api_key_configured, research_supports_first_td,
-    reset_odds_api_run_state,
+    reset_odds_api_run_state, get_credit_status, get_run_usage_stats,
 )
 from game_selector import select_games_gui
 
@@ -53,7 +57,9 @@ def scoreboard_url(week: int | None = None, season_year: int | None = None) -> s
     """Build the ESPN scoreboard URL for the current slate or a requested regular-season week."""
     if week is None:
         return ESPN_URL
-    year = season_year or datetime.now(ET).year
+    today = datetime.now(ET)
+    # January regular-season weeks belong to the preceding NFL season.
+    year = season_year if season_year is not None else today.year - int(today.month == 1)
     # ESPN honors the season year through "dates" for weekly scoreboard
     # requests. The separate "year" parameter can be ignored and return the
     # current season even when a historical season was requested.
@@ -112,7 +118,11 @@ def extract_games(data: dict) -> tuple[list[dict], object, object]:
 
         games.append({
             "event_id": str(event.get("id", "")),
+            "week": week, "season": season,
+            "season_type": (data.get("season") or {}).get("type", 2),
             "event_start_utc": kickoff,
+            "venue": competition.get("venue") or {},
+            "weather": competition.get("weather") or event.get("weather") or {},
             "away_team_id": str(away.get("team", {}).get("id", "")),
             "home_team_id": str(home.get("team", {}).get("id", "")),
             "Game Date (ET)": kickoff_text,
@@ -164,7 +174,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     thin_gray = Side(style="thin", color="D9E1F2")
 
     sheet.merge_cells("A1:K1")
-    sheet["A1"] = f"{game['Away Team']} at {game['Home Team']} — AI Betting Analysis"
+    title = "Research-Only Matchup Analysis" if analysis.get("research_mode") == "research_only_no_sportsbook_odds" else "AI Betting Analysis"
+    sheet["A1"] = f"{game['Away Team']} at {game['Home Team']} — {title}"
     sheet["A1"].font = Font(bold=True, size=15, color="FFFFFF")
     sheet["A1"].fill = navy
     sheet["A1"].alignment = Alignment(horizontal="center")
@@ -200,8 +211,15 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         odds_status = analysis.get("odds_api_status", "not recorded")
         odds_usage = analysis.get("odds_api_usage", {})
         odds_remaining = odds_usage.get("requests_remaining") if isinstance(odds_usage, dict) else None
+        odds_matchup_cost = (
+            odds_usage.get("credits_used_this_matchup")
+            if isinstance(odds_usage, dict) else None
+        )
         odds_label = f"Odds API: {odds_status}" + (
             f" ({odds_remaining} credits remaining)" if odds_remaining is not None else ""
+        ) + (
+            f" | matchup cost: {odds_matchup_cost} credits"
+            if odds_matchup_cost is not None else ""
         )
         quality_status = analysis.get("analysis_quality_status", "UNKNOWN")
         quality_label = (
@@ -213,6 +231,15 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             f"| {odds_label} | AI research prompt: {prompt_status} | Live sources are listed at the bottom of this sheet."
         )
         sheet["A3"].font = Font(italic=True, color="9C6500" if research_truncated is True else "526579")
+    comparison = analysis.get("research_ai_comparison")
+    if comparison and comparison.get("enabled"):
+        sheet["A3"] = (str(sheet["A3"].value or "") +
+                       f" | AI discoveries: {comparison['props_novel']}; "
+                       f"offered options: {comparison.get('offered_prop_options', 0)}; "
+                       f"AI-selected props/TDs: {comparison['props_ai_selected']}/{comparison['td_ai_selected']}; "
+                       f"matchup-context props/TDs: {comparison['props_matchup_context_selected']}/{comparison['td_matchup_context_selected']}; "
+                       f"baseline overlap: {comparison['props_baseline_overlap']} props, {comparison['td_baseline_overlap']} TDs.")
+        sheet.row_dimensions[3].height = 72
     sheet["A3"].alignment = Alignment(wrap_text=True)
 
     sheet["A4"] = "MATCHUP SUMMARY"
@@ -250,15 +277,22 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         and "NOT VERIFIED" not in str(pick.get("market_line") or "")
     ]
 
-    def write_pick_section(start_row, title, items, empty_message):
+    context_headers = ["Recommendation Source", "AI-Selected Matchup Evidence", "Statistical Agreement"]
+    def context_values(item):
+        return [ORIGIN_LABELS.get(item.get("research_origin"), "AI-ranked research" if item.get("research_origin") == "ai_ranked" else "Independent research"),
+                item.get("ai_matchup_rationale", "Independent historical evidence; no AI context used."),
+                item.get("statistical_agreement", "Independent baseline/fallback")]
+
+    def write_pick_section(start_row, title, items, empty_message, section_headers=None):
+        section_headers = section_headers or headers
         sheet.cell(start_row, 1, title)
         sheet.cell(start_row, 1).font = white_bold
         sheet.cell(start_row, 1).fill = navy
-        sheet.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=11)
-        for col, value in enumerate(headers, 1):
+        sheet.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=len(section_headers))
+        for col, value in enumerate(section_headers, 1):
             _style_header(sheet.cell(start_row + 1, col, value))
         if not items:
-            sheet.merge_cells(start_row=start_row + 2, start_column=1, end_row=start_row + 2, end_column=11)
+            sheet.merge_cells(start_row=start_row + 2, start_column=1, end_row=start_row + 2, end_column=len(section_headers))
             sheet.cell(start_row + 2, 1, empty_message)
             sheet.cell(start_row + 2, 1).alignment = Alignment(wrap_text=True)
             return start_row + 4
@@ -268,25 +302,65 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 offset + 1, pick.get("player_or_team", ""),
                 pick.get("bet_description", ""), pick.get("average_per_game", ""),
                 pick.get("market_line", "Not verified"), pick.get("play_threshold", ""),
-                f"{pick.get('estimated_hit_probability', 0):.1f}%",
+                (f"{pick['historical_hits']}/{pick['historical_sample']} recent (not a prediction)"
+                 if pick.get("historical_hits") is not None and pick.get("historical_sample")
+                 else f"{pick['estimated_hit_probability']:.1f}%" if isinstance(pick.get("estimated_hit_probability"), (int, float)) else "Unavailable"),
                 pick.get("confidence", ""), pick.get("statistical_rationale", ""),
                 pick.get("risk_factors", ""), pick.get("data_quality", ""),
             ]
+            if len(section_headers) > len(headers):
+                values.extend(context_values(pick))
             for col, value in enumerate(values, 1):
                 cell = sheet.cell(row=row_num, column=col, value=value)
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
                 cell.border = Border(bottom=thin_gray)
                 if row_num % 2 == 0:
                     cell.fill = light
-            sheet.row_dimensions[row_num].height = 82
+            if pick.get("availability_contingency"):
+                sheet.cell(row_num, 10).fill = PatternFill("solid", fgColor="FFF2CC")
+                sheet.row_dimensions[row_num].height = 185
+            else:
+                sheet.row_dimensions[row_num].height = 112 if len(section_headers) > len(headers) else 82
         return start_row + len(items) + 3
 
+    first_pick_row = 12
+    if analysis.get("game_weather"):
+        weather = analysis["game_weather"]
+        sheet.merge_cells("A12:K12")
+        sheet["A12"] = "STADIUM & KICKOFF WEATHER"
+        sheet["A12"].fill = navy
+        sheet["A12"].font = white_bold
+        sheet.merge_cells("A13:K13")
+        sheet["A13"] = f"{weather.get('venue', 'Unknown venue')} — {weather.get('conditions', 'Unavailable')}"
+        sheet["A13"].alignment = Alignment(wrap_text=True, vertical="top")
+        sheet.row_dimensions[13].height = 40
+        sheet.merge_cells("A14:K14")
+        sheet["A14"] = weather.get("implications", "No weather adjustment.")
+        sheet["A14"].alignment = Alignment(wrap_text=True, vertical="top")
+        sheet.row_dimensions[14].height = 50
+        sheet.merge_cells("A15:K15")
+        sheet["A15"] = ("Forecast retrieved (UTC): " + weather["retrieved_at_utc"] if weather.get("retrieved_at_utc") else "No independently timed kickoff forecast.") + " Sources at bottom."
+        sheet["A15"].alignment = Alignment(wrap_text=True)
+        sheet.row_dimensions[15].height = 22
+        first_pick_row = 17
     next_pick_row = write_pick_section(
-        12, "VERIFIED PLAYER PROPS (SPORTSBOOK LINE REQUIRED)", player_props,
+        first_pick_row, "VERIFIED PLAYER PROPS (SPORTSBOOK LINE REQUIRED)", player_props,
         "No verified sportsbook player-prop lines were available for this matchup."
     )
+    research_pick_headers = list(headers)
+    research_pick_headers[4] = "Sportsbook Line"
+    research_pick_headers[6] = "Model Estimate / Historical Results"
+    if comparison:
+        research_pick_headers.extend(context_headers)
+    research_pick_row = write_pick_section(
+        next_pick_row + 1,
+        "RESEARCH-BASED PLAYER PROP SUGGESTIONS — NOT SPORTSBOOK VERIFIED",
+        analysis.get("research_based_picks", []),
+        "No research-based player prop suggestions met the evidence threshold.",
+        section_headers=research_pick_headers,
+    )
     stats = analysis.get("statistical_game_analysis", {})
-    stats_start = next_pick_row + 1
+    stats_start = research_pick_row + 1
     sheet.cell(stats_start, 1, "STATISTICAL GAME-LEVEL ANALYSIS — NO AI PICKS")
     sheet.cell(stats_start, 1).font = white_bold
     sheet.cell(stats_start, 1).fill = navy
@@ -382,7 +456,49 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 cell.fill = light
         sheet.row_dimensions[row_num].height = 65
 
-    injury_start = td_start + max(len(scorers), 1) + 4
+    research_scorers = analysis.get("research_based_touchdown_scorers", [])
+    research_td_start = td_start + max(len(scorers), 1) + 4
+    sheet.cell(research_td_start, 1, "RESEARCH-BASED TOUCHDOWN CANDIDATES — NOT SPORTSBOOK VERIFIED")
+    sheet.cell(research_td_start, 1).font = white_bold
+    sheet.cell(research_td_start, 1).fill = navy
+    research_td_headers = list(td_headers)
+    research_td_headers[5] = "Sportsbook Line"
+    research_td_headers[7] = "Historical Scoring Games / Estimate"
+    if comparison:
+        research_td_headers.extend(context_headers)
+    sheet.merge_cells(start_row=research_td_start, start_column=1, end_row=research_td_start, end_column=len(research_td_headers))
+    for col, value in enumerate(research_td_headers, 1):
+        _style_header(sheet.cell(research_td_start + 1, col, value))
+    if not research_scorers:
+        sheet.merge_cells(start_row=research_td_start + 2, start_column=1, end_row=research_td_start + 2, end_column=len(research_td_headers))
+        sheet.cell(research_td_start + 2, 1, "No research-based touchdown candidates met the evidence threshold.")
+    for row_num, scorer in enumerate(research_scorers, research_td_start + 2):
+        values = [
+            scorer.get("rank", row_num - research_td_start - 1), scorer.get("player", ""),
+            scorer.get("team", ""), scorer.get("availability", "Not confirmed"),
+            scorer.get("availability_evidence", "No current evidence supplied"),
+            "NOT VERIFIED — no sportsbook quote requested",
+            scorer.get("average_per_game", "Not available"),
+            (f"{scorer['historical_hits']}/{scorer['historical_sample']} recent (not a prediction)"
+             if scorer.get("historical_hits") is not None and scorer.get("historical_sample")
+             else f"{scorer['estimated_td_probability']:.1f}%" if isinstance(scorer.get("estimated_td_probability"), (int, float)) else "Unavailable"),
+            scorer.get("confidence", ""), scorer.get("rationale", ""),
+            scorer.get("risk_factors", ""),
+        ]
+        if comparison:
+            values.extend(context_values(scorer))
+        for col, value in enumerate(values, 1):
+            cell = sheet.cell(row=row_num, column=col, value=value)
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            cell.border = Border(bottom=thin_gray)
+        if scorer.get("availability_contingency"):
+            for col in (4, 11):
+                sheet.cell(row_num, col).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.row_dimensions[row_num].height = 185
+        else:
+            sheet.row_dimensions[row_num].height = 112 if comparison else 85
+
+    injury_start = research_td_start + max(len(research_scorers), 1) + 4
     impacts = analysis.get("injury_impact", [])
     sheet.cell(injury_start, 1, "INJURY / NEWS IMPACT ANALYSIS")
     sheet.cell(injury_start, 1).font = white_bold
@@ -427,9 +543,38 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             cell.border = Border(bottom=thin_gray)
             if row_num % 2 == 0:
                 cell.fill = light
-        sheet.row_dimensions[row_num].height = 78
+        if impact.get("impact_type") == "Conditional selection / injury reserve":
+            sheet.cell(row_num, 3).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.row_dimensions[row_num].height = 205
+        else:
+            sheet.row_dimensions[row_num].height = 78
 
+    rest_context = analysis.get("starter_rest_context") or []
     gap_row = injury_start + max(len(impacts), 1) + 4
+    if rest_context:
+        sheet.merge_cells(start_row=gap_row, start_column=1, end_row=gap_row, end_column=11)
+        heading = sheet.cell(gap_row, 1, "LATE-SEASON PLAYOFF / STARTER WORKLOAD CONTEXT")
+        heading.font, heading.fill = white_bold, navy
+        row_num = gap_row + 1
+        for entry in rest_context:
+            for report in entry.get("reports") or [None]:
+                sheet.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=11)
+                if report:
+                    text = f"{entry['team']} | {report['level'].replace('_', ' ').upper()} | {report.get('player') or 'Team'} | {report['text']}"
+                    if report.get("published"):
+                        text += f" | Published {report['published']}"
+                    cell = sheet.cell(row_num, 1, text)
+                    cell.hyperlink = report["url"]
+                    if report["level"] in {"workload_risk", "confirmed_rest"}:
+                        cell.fill = PatternFill("solid", fgColor="FFF2CC")
+                else:
+                    cell = sheet.cell(row_num, 1, f"{entry['team']}: {entry['status']}" +
+                                      (" Standings unavailable." if not entry.get("standings_checked") else ""))
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                sheet.row_dimensions[row_num].height = 42
+                row_num += 1
+        gap_row = row_num + 2
+
     sheet.cell(gap_row, 1, "DATA LIMITATIONS")
     sheet.cell(gap_row, 1).font = white_bold
     sheet.cell(gap_row, 1).fill = navy
@@ -453,15 +598,36 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         cell.style = "Hyperlink"
 
     widths = [8, 15, 22, 30, 22, 28, 18, 16, 58, 42, 18, 18, 18, 18, 18]
+    if comparison:
+        widths[11:14] = [27, 70, 32]
     for col, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
     sheet.freeze_panes = "A14"
 
 
-def attach_sportsbook_quotes(game: dict, research: dict) -> None:
+def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = True) -> None:
     """Discover and attach available full-game and player markets before AI analysis."""
+    research["odds_api_enabled"] = bool(use_odds_api)
+    run_usage_before = get_run_usage_stats()
+    if not use_odds_api:
+        research["verified_player_prop_markets"] = []
+        research["verified_sportsbook_game_markets"] = []
+        research["odds_api_status"] = "disabled_by_user"
+        research["odds_api_usage"] = {}
+        research["research_text"] += (
+            "\n\nODDS API MODE: DISABLED BY USER. No sportsbook odds were requested. "
+            "You may offer research-based player prop and anytime-TD suggestions using "
+            "the supplied player logs, usage, matchup and availability evidence only. "
+            "Do not invent a sportsbook, market quote, price or current betting line. "
+            "Clearly mark all suggestions as unverified research ideas."
+        )
+        return
     requested_markets = tuple(dict.fromkeys((*GAME_MARKETS, *PASS1_MARKETS)))
-    pass1 = fetch_event_quotes(game, requested_markets)
+    try:
+        pass1 = fetch_event_quotes(game, requested_markets)
+    except Exception:
+        _attach_matchup_odds_usage(research, run_usage_before, {}, {})
+        raise
     quotes = list(pass1.get("quotes", []))
     pass2_status = "not_needed"
     pass2_usage = {}
@@ -554,64 +720,182 @@ def attach_sportsbook_quotes(game: dict, research: dict) -> None:
         f"player supplement: {pass2_status}; first-TD supplement: {td_status}; "
         f"supplement errors: {'; '.join(supplemental_errors) if supplemental_errors else 'none'}"
     )
-    research["odds_api_usage"] = pass2_usage or pass1.get("usage", {}) or {}
+    _attach_matchup_odds_usage(research, run_usage_before, pass1.get("usage", {}), pass2_usage)
+
+
+def _attach_matchup_odds_usage(research, run_usage_before, pass1_usage, pass2_usage):
+    run_usage_after = get_run_usage_stats()
+    fallback_usage = pass2_usage or pass1_usage or {}
+    observed_requests = (
+        run_usage_after.get("requests", 0) > run_usage_before.get("requests", 0)
+    )
+    research["odds_api_usage"] = {
+        "requests_used_this_matchup": max(
+            0, run_usage_after.get("requests", 0) - run_usage_before.get("requests", 0)
+        ),
+        "credits_used_this_matchup": max(
+            0, run_usage_after.get("credits_used", 0) - run_usage_before.get("credits_used", 0)
+        ),
+        "requests_remaining": (
+            run_usage_after.get("requests_remaining")
+            if observed_requests and run_usage_after.get("requests_remaining") is not None
+            else fallback_usage.get("requests_remaining")
+        ),
+        "requests_used": (
+            run_usage_after.get("requests_used")
+            if observed_requests and run_usage_after.get("requests_used") is not None
+            else fallback_usage.get("requests_used")
+        ),
+        "pass1_usage": pass1_usage or {},
+        "supplemental_usage": pass2_usage or {},
+    }
+
+
+def _shortlist_number(value: object) -> float | None:
+    """Never turn missing/non-finite observations into zero probabilities."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _historical_shortlist_score(hits: int, sample: int) -> float:
+    """Wilson lower bound of observed hit frequency, for ranking only.
+
+    Small samples receive less weight (e.g. 1/1 is not stronger evidence than
+    3/3). This is NOT a forward-looking hit probability or a calibrated model.
+    """
+    rate = hits / sample
+    z = 1.96
+    denominator = 1 + z * z / sample
+    centre = rate + z * z / (2 * sample)
+    margin = z * math.sqrt((rate * (1 - rate) + z * z / (4 * sample)) / sample)
+    return (centre - margin) / denominator
 
 
 def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10) -> list[dict]:
-    """Rank the strongest matchup recommendations across the selected slate."""
+    """Rank emitted, eligible player props and TDs in every analysis mode.
+
+    Verified model estimates and historical observations are different kinds
+    of evidence. Prefer verified candidates if both exist, then fill remaining
+    slots with research-only ideas; never imply an unquoted threshold is a bet.
+    """
     candidates = []
     for game, analysis in zip(games, analyses):
+        if game_is_no_longer_pregame(game):
+            continue
         matchup = f"{game.get('Away Team', 'Away')} at {game.get('Home Team', 'Home')}"
-        for pick in analysis.get("picks", []):
-            if (
-                not isinstance(pick, dict)
-                or pick.get("market_type") != "Player Prop"
-                or pick.get("market_quote_verified") is not True
-                or not str(pick.get("market_source") or "").startswith(("https://", "http://"))
-                or not pick.get("market_line")
-                or "NOT VERIFIED" in str(pick.get("market_line") or "")
-            ):
-                continue
-            confidence = int(pick.get("confidence", 0) or 0)
-            probability = float(pick.get("estimated_hit_probability", 0) or 0)
-            quality = str(pick.get("data_quality", "Limited"))
-            quality_bonus = {"Strong": 3, "Moderate": 2, "Limited": 0}.get(quality, 0)
-            market_type = str(pick.get("market_type", ""))
-            line = str(pick.get("market_line", "Not verified"))
-            if pick.get("market_source") and line and "NOT VERIFIED" not in line:
-                verification = "Sportsbook quote verified"
-            elif market_type == "Game Prop" and "NOT VERIFIED" in line:
-                verification = "Model-only period line — not sportsbook verified"
-            elif market_type == "Game Prop" and "ESPN" in line:
-                verification = "ESPN market snapshot — confirm sportsbook price"
-            elif market_type == "Game Prop":
-                verification = "Confirm current sportsbook line"
-            else:
-                verification = "Not independently verified"
-            candidates.append({
-                "matchup": matchup,
-                "game_date": game.get("Game Date (ET)", ""),
-                "market_type": market_type,
-                "player_or_team": pick.get("player_or_team", ""),
-                "bet_description": pick.get("bet_description", ""),
-                "market_line": line,
-                "play_threshold": pick.get("play_threshold", ""),
-                "probability": probability,
-                "confidence": confidence,
-                "quality": quality,
-                "verification": verification,
-                "rationale": pick.get("statistical_rationale", ""),
-                "risk_factors": pick.get("risk_factors", ""),
-                "_score": confidence * 100 + probability + quality_bonus,
-            })
-    candidates.sort(
-        key=lambda item: (item["_score"], item["confidence"], item["probability"]),
-        reverse=True,
-    )
-    result = candidates[:max(0, limit)]
-    for rank, item in enumerate(result, 1):
-        item["rank"] = rank
-        item.pop("_score", None)
+        game_date = game.get("Game Date (ET)", "")
+        for collection, research_only, td in (
+            ("picks", False, False),
+            ("touchdown_scorers", False, True),
+            ("research_based_picks", True, False),
+            ("research_based_touchdown_scorers", True, True),
+        ):
+            for item in analysis.get(collection, []) or []:
+                if not isinstance(item, dict) or (not td and item.get("market_type") != "Player Prop"):
+                    continue
+                player = str(item.get("player" if td else "player_or_team") or "").strip()
+                description = "Anytime Touchdown" if td else str(item.get("bet_description") or "").strip()
+                threshold = "Anytime TD (Yes)" if td else str(item.get("play_threshold") or "").strip()
+                if not player or not description:
+                    continue
+                # Legacy verified props may lack a threshold, but still have an
+                # independently matched line. Research props require a threshold.
+                if research_only and not threshold:
+                    continue
+                availability = str(item.get("availability") or "")
+                if re.search(r"\b(?:out|doubtful|inactive|suspended|ir|pup|nfi)\b|injured reserve|physically unable", availability, re.I):
+                    continue
+                conditional = "questionable" in availability.casefold() or bool(item.get("rest_risk") or item.get("availability_contingency"))
+                risk = str(item.get("risk_factors") or "")
+                weather_risk = "adverse outdoor forecast" in risk.casefold()
+                confidence = _shortlist_number(item.get("confidence"))
+                if confidence is not None and not 1 <= confidence <= 10:
+                    confidence = None
+                local_rank = _shortlist_number(item.get("rank"))
+                rank_tiebreak = -local_rank if local_rank is not None and local_rank >= 1 else -999
+                quality = str(item.get("data_quality") or ("Sportsbook quote verified" if not research_only else "Limited — historical only"))
+                quality_score = {"Strong": 3, "Moderate": 2, "Limited": 1}.get(quality, 0)
+                probability = None
+                historical = ""
+                if research_only:
+                    source = str(item.get("research_source") or "")
+                    hits = _shortlist_number(item.get("historical_hits"))
+                    sample = _shortlist_number(item.get("historical_sample"))
+                    if (
+                        not source.startswith(("https://", "http://"))
+                        or hits is None or sample is None or not hits.is_integer()
+                        or not sample.is_integer() or not 0 <= hits <= sample or sample < 1
+                    ):
+                        continue
+                    hits, sample = int(hits), int(sample)
+                    historical = f"{hits}/{sample} recent ({100 * hits / sample:.1f}% observed; not a prediction)"
+                    verification = "RESEARCH ONLY — NOT SPORTSBOOK VERIFIED"
+                    if conditional:
+                        verification += " — CONDITIONAL: confirm active/expected workload"
+                    line = "NOT VERIFIED — model research threshold only" if not td else "NOT VERIFIED — no anytime-TD price"
+                    origin = {**ORIGIN_LABELS, "ai_ranked": "AI-ranked research", "workbook_research": "Historical research (saved workbook)"}.get(
+                        item.get("research_origin"), "Independent research")
+                    # Give priority to non-conditional candidates and then to
+                    # the strongest sample-size-aware observed outcomes.
+                    score = (0, not conditional, _historical_shortlist_score(hits, sample),
+                             not weather_risk, confidence or 0, quality_score, sample, rank_tiebreak)
+                else:
+                    source = str(item.get("market_source") or "")
+                    line = str(item.get("market_line") or "")
+                    probability = _shortlist_number(item.get("estimated_td_probability" if td else "estimated_hit_probability"))
+                    # TD verification sets timestamped quote metadata rather
+                    # than market_quote_verified in existing cache versions.
+                    verified = (
+                        (td and item.get("market_quote_verified") is not False
+                         and bool(item.get("market_retrieved_at")))
+                        or (not td and item.get("market_quote_verified") is True)
+                    )
+                    if (
+                        not verified or not source.startswith(("https://", "http://"))
+                        or not line or "NOT VERIFIED" in line.upper()
+                        or probability is None or not 0 <= probability <= 100
+                    ):
+                        continue
+                    verification = "Sportsbook quote verified"
+                    if analysis.get("cache_reused"):
+                        verification += " — cached; refresh price"
+                    origin = "Model estimate"
+                    score = (1, not conditional, probability, not weather_risk,
+                             confidence or 0, quality_score, 0, rank_tiebreak)
+                normalized = re.sub(r"[^a-z0-9]", "", player.casefold())
+                bet_key = ("anytime_td" if td or re.fullmatch(r"anytime\s+(?:touchdown|td)", description, re.I)
+                           else re.sub(r"\s+", " ", description.casefold()).strip())
+                candidates.append({
+                    "matchup": matchup, "game_date": game_date,
+                    "market_type": "Anytime Touchdown" if bet_key == "anytime_td" else "Player Prop",
+                    "player_or_team": player, "bet_description": description,
+                    "market_line": line, "play_threshold": threshold,
+                    "probability": probability, "historical_results": historical,
+                    "average_per_game": str(item.get("average_per_game") or ""),
+                    "confidence": confidence, "quality": quality,
+                    "verification": verification, "origin": origin, "source": source,
+                    "rationale": (str(item.get("rationale" if td else "statistical_rationale") or "") +
+                                  (" AI-selected context: " + item["ai_matchup_rationale"] if research_only and item.get("ai_matchup_rationale") else "")),
+                    "risk_factors": risk, "conditional_research": research_only and conditional, "_score": score,
+                    "_key": (game.get("event_id") or (matchup, game_date), normalized, bet_key),
+                })
+    candidates.sort(key=lambda item: item["_score"], reverse=True)
+    result = []
+    seen = set()
+    for item in candidates:
+        if len(result) >= max(0, limit):
+            break
+        if item["_key"] in seen:
+            continue
+        seen.add(item.pop("_key"))
+        item.pop("_score")
+        item["rank"] = len(result) + 1
+        result.append(item)
     return result
 
 
@@ -619,52 +903,128 @@ def _write_best_overall_sheet(workbook: Workbook, games: list[dict], analyses: l
     sheet = workbook.create_sheet("Best Overall Bets")
     sheet.sheet_view.showGridLines = False
     navy = PatternFill("solid", fgColor="17365D")
-    sheet.merge_cells("A1:M1")
+    sheet.merge_cells("A1:Q1")
     sheet["A1"] = "BEST OVERALL BETS — WEEKLY SHORTLIST"
     sheet["A1"].font = Font(bold=True, size=15, color="FFFFFF")
     sheet["A1"].fill = navy
     sheet["A1"].alignment = Alignment(horizontal="center")
-    sheet.merge_cells("A2:M2")
+    sheet.merge_cells("A2:Q2")
     sheet["A2"] = (
-        "Top recommendations across the selected games and all supported bet types. "
-        "Ranked by model confidence, estimated hit probability and data quality—not guaranteed ROI. "
-        "Confirm current prices before betting."
+        "Up to 10 eligible pregame player props or anytime-TD candidates. Verified quotes: ranked by model hit estimate, "
+        "with confidence/data quality as tie-breakers. Research ideas: ranked by a conservative sample-size-aware "
+        "historical hit-frequency score (not a predicted probability). Questionable availability lowers priority; "
+        "weather risk and within-matchup rank break ties. Verified candidates precede research ideas if both exist. "
+        "No price or return is implied for unverified ideas; confirm current lines and availability."
     )
     sheet["A2"].alignment = Alignment(wrap_text=True, vertical="top")
-    sheet.row_dimensions[2].height = 32
+    sheet.row_dimensions[2].height = 42
     headers = [
         "Rank", "Matchup", "Game Date (ET)", "Bet Type", "Player / Team",
-        "Recommended Bet", "Sportsbook Line", "Model Threshold",
-        "Estimated Hit %", "Confidence", "Verification", "Statistical Rationale",
-        "Risk Factors",
+        "Recommended Bet / Research Idea", "Sportsbook Line", "Model Threshold",
+        "Model Estimated Hit %", "Historical Results (Not a Forecast)", "Season / Recent Avg/G",
+        "Confidence", "Verification", "Ranking Basis", "Statistical Rationale", "Risk Factors", "Evidence Source",
     ]
     for col, header in enumerate(headers, 1):
         _style_header(sheet.cell(4, col, header))
+    sheet.row_dimensions[4].height = 32
     picks = _best_overall_bets(games, analyses, limit=10)
     if not picks:
-        sheet.merge_cells("A5:M5")
-        sheet["A5"] = "No qualifying recommendations were returned for the selected games."
+        sheet.merge_cells("A5:Q5")
+        sheet["A5"] = "No eligible, evidence-backed pregame recommendations were returned. No unsupported rows were substituted."
         sheet["A5"].alignment = Alignment(wrap_text=True)
     for row_num, pick in enumerate(picks, 5):
         values = [
             pick["rank"], pick["matchup"], pick["game_date"], pick["market_type"],
             pick["player_or_team"], pick["bet_description"], pick["market_line"],
-            pick["play_threshold"], pick["probability"], pick["confidence"],
-            pick["verification"], pick["rationale"], pick["risk_factors"],
+            pick["play_threshold"], pick["probability"] if pick["probability"] is not None else "Not estimated",
+            pick["historical_results"], pick["average_per_game"], pick["confidence"],
+            pick["verification"], pick["origin"], pick["rationale"], pick["risk_factors"], "View source",
         ]
         for col, value in enumerate(values, 1):
             cell = sheet.cell(row_num, col, value)
             cell.alignment = Alignment(vertical="top", wrap_text=True)
-        sheet.cell(row_num, 9).number_format = '0.0"%"'
-    widths = [8, 22, 30, 28, 24, 22, 18, 16, 48, 34, 16]
+            if row_num % 2 == 0:
+                cell.fill = PatternFill("solid", fgColor="F1F5FA")
+        if pick["probability"] is not None:
+            sheet.cell(row_num, 9).number_format = '0.0"%"'
+        sheet.cell(row_num, 17).hyperlink = pick["source"]
+        sheet.cell(row_num, 17).style = "Hyperlink"
+        if pick.get("conditional_research"):
+            sheet.cell(row_num, 13).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.cell(row_num, 16).fill = PatternFill("solid", fgColor="FFF2CC")
+            sheet.row_dimensions[row_num].height = 185
+        else:
+            sheet.row_dimensions[row_num].height = 145 if "AI-selected context:" in pick["rationale"] else 88
+    widths = [8, 30, 24, 22, 23, 34, 35, 23, 22, 33, 28, 13, 32, 24, 52, 48, 18]
     for col, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
-    sheet.freeze_panes = "A5"
+    sheet.freeze_panes = "C5"
     if picks:
-        sheet.auto_filter.ref = f"A4:M{4 + len(picks)}"
+        sheet.auto_filter.ref = f"A4:Q{4 + len(picks)}"
 
 
-def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object) -> Path:
+def _write_history_sheet(workbook: Workbook, rows: list[dict], standalone: bool = False) -> None:
+    sheet = workbook.active if standalone else workbook.create_sheet("Historical Results")
+    sheet.title = "Historical Results"
+    sheet.sheet_view.showGridLines = False
+    sheet.append(["RESEARCH RESULTS — FROZEN PREGAME THRESHOLDS"])
+    sheet.merge_cells("A1:K1")
+    sheet["A1"].font = Font(bold=True, size=15, color="FFFFFF")
+    sheet["A1"].fill = PatternFill("solid", fgColor="17365D")
+    sheet.append(["Observed threshold hit rate = hits / (hits + misses), not a sportsbook win rate, profit, or forecast. "
+                  "Pushes, voids, pending, unresolved and conditional-role reviews are excluded. "
+                  "Paired baseline is frozen from the same AI run; standalone baseline is reported separately."])
+    sheet.merge_cells("A2:K3")
+    sheet["A2"].alignment = Alignment(wrap_text=True, vertical="top")
+    sheet.row_dimensions[2].height = 42
+    summary_headers = ["Strategy", "Analysis version", "Market", "Hits", "Misses", "Pushes", "Voids",
+                       "Conditional review", "Unresolved", "Pending", "Observed hit rate"]
+    for col, label in enumerate(summary_headers, 1):
+        _style_header(sheet.cell(4, col, label))
+    summary = summarize(rows)
+    for values in summary:
+        sheet.append(values)
+        sheet.cell(sheet.max_row, 11).number_format = "0.0%"
+    if not summary:
+        sheet.append(["No pregame snapshots recorded yet. Results will populate after eligible games finish."])
+        sheet.merge_cells(start_row=5, start_column=1, end_row=5, end_column=11)
+    if rows:
+        sheet.append([])
+        sheet.append(["WEEKLY PERFORMANCE BY STRATEGY"])
+        sheet.append(["Season", "Week", *summary_headers])
+        for cell in sheet[sheet.max_row]:
+            _style_header(cell)
+        for values in summarize_by_week(rows):
+            sheet.append(values)
+            sheet.cell(sheet.max_row, 13).number_format = "0.0%"
+    sheet.append([])
+    sheet.append(["FROZEN SELECTIONS AND FINAL RESULTS"])
+    sheet.append(["Season", "Week", "Matchup", "Kickoff UTC", "Captured UTC", "Version", "Strategy",
+                  "Rank", "Player", "Research selection", "Observed stat", "Result", "Conditional",
+                  "Origin", "Research evidence", "Final result evidence", "Last graded UTC"])
+    for cell in sheet[sheet.max_row]:
+        _style_header(cell)
+    for row in rows:
+        sheet.append([row["season"], row["week"], row["matchup"], row["kickoff"], row["captured"],
+                      row["version"], row["strategy"], row["rank"], row["player"], row["description"],
+                      row["actual"], row["outcome"], "Yes" if row["conditional"] else "No",
+                      row["origin"], "View research", "View final boxscore" if row["result_source"] else "",
+                      row["graded_at"] or ""])
+        sheet.cell(sheet.max_row, 15).hyperlink = row["source"]
+        sheet.cell(sheet.max_row, 15).style = "Hyperlink"
+        if row["result_source"]:
+            sheet.cell(sheet.max_row, 16).hyperlink = row["result_source"]
+            sheet.cell(sheet.max_row, 16).style = "Hyperlink"
+    for row in sheet.iter_rows(min_row=5):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+    for col, width in enumerate([25, 16, 38, 28, 28, 14, 22, 18, 24, 36, 19, 26, 14, 28, 18, 20, 28], 1):
+        sheet.column_dimensions[get_column_letter(col)].width = width
+    sheet.freeze_panes = "A5"
+
+
+def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object,
+                   history: list[dict] | None = None) -> Path:
     output = application_directory() / "NFL_Weekly_Matchups.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -701,6 +1061,8 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     for game, analysis in zip(games, analyses):
         _write_matchup_sheet(workbook, game, analysis, used)
 
+    if history is not None:
+        _write_history_sheet(workbook, history)
     _write_best_overall_sheet(workbook, games, analyses)
     workbook.save(output)
     return output
@@ -763,7 +1125,7 @@ class ProgressWindow:
                 pass
             self.root = None
 
-def _analysis_cache_path(game: dict) -> Path:
+def _analysis_cache_path(game: dict, research_only: bool = False) -> Path:
     """Stable local cache key for a specific matchup and kickoff."""
     identity = "|".join((
         str(game.get("Away Team", "")),
@@ -771,28 +1133,32 @@ def _analysis_cache_path(game: dict) -> Path:
         str(game.get("Game Date (ET)", "")),
     ))
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    return application_directory() / "analysis_cache" / f"{digest}.json"
+    filename = f"{digest}.research-only.json" if research_only else f"{digest}.json"
+    return application_directory() / "analysis_cache" / filename
 
 
 def _save_cached_analysis(game: dict, analysis: dict) -> None:
-    path = _analysis_cache_path(game)
+    path = _analysis_cache_path(game, research_only=analysis.get("research_mode") == "research_only_no_sportsbook_odds")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    temporary_path = None
     try:
         payload = json.dumps(analysis, ensure_ascii=False, indent=2)
-        temporary_path.write_text(payload, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp", delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(payload)
         temporary_path.replace(path)
-    except Exception:
-        try:
-            temporary_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 23:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 25:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
@@ -935,31 +1301,89 @@ def requested_week(arguments: list[str]) -> int | None:
     return week
 
 
+def estimate_odds_api_max_credits(games: list[dict]) -> int:
+    """Worst-case upper bound including discovery for each of the three odds passes."""
+    # Pass 1, optional player supplement, and optional first-TD pass each
+    # perform their own /markets discovery request before fetching odds.
+    per_game = (
+        3 + len(GAME_MARKETS) + len(PASS1_MARKETS)
+        + len(SUPPLEMENTAL_PLAYER_MARKETS) + len(PASS2_TD_MARKETS)
+    )
+    return sum(1 for game in games if not game_is_no_longer_pregame(game)) * per_game
+
+
 def main() -> int:
     reset_odds_api_run_state()
     reset_provider_run_state()
     reset_research_cache()
     log_path = application_directory() / "Betting_Spreads.log"
     try:
+        if "--history-only" in sys.argv[1:]:
+            db = application_directory() / DB_NAME
+            settled, errors = settle_pending(db, _get_json)
+            rows = history_rows(db)
+            output = application_directory() / "NFL_Research_History.xlsx"
+            workbook = Workbook()
+            _write_history_sheet(workbook, rows, standalone=True)
+            workbook.save(output)
+            print(f"Research history: {len(rows)} frozen selections; {settled} newly graded; {errors} result requests failed.")
+            for season, week, strategy, version, market, hits, misses, pushes, voids, conditional, unresolved, pending, rate in summarize_by_week(rows):
+                if market == "All":
+                    rate_text = f"{rate:.1%}" if rate is not None else "not yet available"
+                    print(f"Season {season} Week {week} | {strategy} (v{version}): "
+                          f"{hits} hits, {misses} misses, {pushes} pushes, {voids} voids, "
+                          f"{conditional} conditional reviews, {unresolved} unresolved, {pending} pending; hit rate {rate_text}")
+            print(f"Saved to: {output}\nNo AI or Odds API requests made.")
+            return 0
         reuse_cache = "--reuse-cache" in sys.argv[1:]
         refresh_incomplete = "--refresh-incomplete" in sys.argv[1:]
         selected_week = requested_week(sys.argv[1:])
+        if reuse_cache and "--no-odds-api" in sys.argv[1:]:
+            raise ValueError("--reuse-cache cannot be combined with --no-odds-api; run fresh research to generate unverified suggestions.")
+        no_ai = "--no-ai" in sys.argv[1:]
+        if no_ai and "--no-odds-api" not in sys.argv[1:]:
+            raise ValueError("--no-ai requires --no-odds-api.")
         data = fetch_scoreboard(week=selected_week)
         games, season, week = extract_games(data)
         games = filter_sunday_games(games, "--sunday-only" in sys.argv[1:])
         games = filter_requested_matchup(games, sys.argv[1:])
         command_args = sys.argv[1:]
-        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui')):
+        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api')):
             games = select_games_gui(games)
+        use_odds_api = "--no-odds-api" not in command_args
         if not reuse_cache:
-            ensure_configured()
+            if use_odds_api:
+                ensure_configured()
             cli_mode = any(
                 flag in command_args
-                for flag in ("--matchup", "--week", "--sunday-only", "--refresh-incomplete", "--no-gui")
+                for flag in ("--matchup", "--week", "--sunday-only", "--refresh-incomplete", "--no-gui", "--no-odds-api")
             )
-            ensure_api_key_configured(use_gui=not cli_mode)
+            if use_odds_api:
+                ensure_api_key_configured(use_gui=not cli_mode)
+            else:
+                print("The Odds API disabled by --no-odds-api; research-only prop suggestions will be used.", flush=True)
+        odds_preflight = (
+            get_credit_status(refresh=True)
+            if use_odds_api and not reuse_cache else
+            {"status": "disabled" if not use_odds_api else "not_checked"}
+        )
+        estimated_odds_max = estimate_odds_api_max_credits(games) if use_odds_api else 0
+        if use_odds_api and odds_preflight.get("status") == "live":
+            remaining = odds_preflight.get("requests_remaining")
+            reserve = int(__import__('os').environ.get('ODDS_API_RESERVE_CREDITS', '25'))
+            print(
+                f"Odds API credit monitor: {remaining if remaining is not None else 'unknown'} credits remaining; "
+                f"conservative maximum for this slate: {estimated_odds_max}; "
+                f"{reserve} credits protected as reserve.",
+                flush=True,
+            )
+        elif use_odds_api and odds_preflight.get("status") == "stale_or_unavailable":
+            print("Odds API credit monitor could not refresh live balance: " + str(odds_preflight.get("message", "unknown")), flush=True)
         analyses = []
         failures = []
+        history_db = application_directory() / DB_NAME if not use_odds_api else None
+        recorded = 0
+        history_warning = ""
         progress_window = ProgressWindow(len(games))
         try:
             for index, game in enumerate(games, 1):
@@ -983,29 +1407,33 @@ def main() -> int:
                         analysis = _load_cached_analysis(game)
                     elif refresh_incomplete:
                         cache_path = _analysis_cache_path(game)
-                        cached = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else None
-                        is_complete = _cached_analysis_is_complete(cached)
+                        cached = json.loads(cache_path.read_text(encoding="utf-8")) if use_odds_api and cache_path.is_file() else None
+                        is_complete = use_odds_api and _cached_analysis_is_complete(cached)
                         if is_complete:
                             analysis = _load_cached_analysis(game)
                         else:
                             research = collect_game_research(game)
                             try:
-                                attach_sportsbook_quotes(game, research)
+                                attach_sportsbook_quotes(game, research, use_odds_api=use_odds_api)
                             except Exception as odds_exc:
                                 research["verified_player_prop_markets"] = []
                                 research["verified_sportsbook_game_markets"] = []
                                 research["odds_api_status"] = f"unavailable: {odds_exc}"
                                 research["research_text"] += f"\n\nTHE ODDS API UNAVAILABLE: {odds_exc}. Do not claim sportsbook quotes are verified."
+                            if no_ai:
+                                research["ai_enabled"] = False
                             analysis = analyze_game(game, research)
                     else:
                         research = collect_game_research(game)
                         try:
-                            attach_sportsbook_quotes(game, research)
+                            attach_sportsbook_quotes(game, research, use_odds_api=use_odds_api)
                         except Exception as odds_exc:
                             research["verified_player_prop_markets"] = []
                             research["verified_sportsbook_game_markets"] = []
                             research["odds_api_status"] = f"unavailable: {odds_exc}"
                             research["research_text"] += f"\n\nTHE ODDS API UNAVAILABLE: {odds_exc}. Do not claim sportsbook quotes are verified."
+                        if no_ai:
+                            research["ai_enabled"] = False
                         analysis = analyze_game(game, research)
                     if research:
                         analysis["statistical_game_analysis"] = build_statistical_game_analysis(
@@ -1019,6 +1447,11 @@ def main() -> int:
                         )
                         _save_cached_analysis(game, analysis)
                     analyses.append(analysis)
+                    if history_db is not None and not analysis.get("cache_reused"):
+                        try:
+                            recorded += record_pregame(history_db, game, analysis, season, week)
+                        except Exception as history_exc:
+                            history_warning = f"History snapshot unavailable: {history_exc}"
                 except Exception as exc:
                     failures.append(f"{matchup}: {exc}")
                     fallback_analysis = {
@@ -1045,17 +1478,99 @@ def main() -> int:
         finally:
             progress_window.close()
 
-        output = write_workbook(games, analyses, season, week)
-        success_count = len(games) - len(failures)
+        history = None
+        settled = history_errors = 0
+        if history_db is not None:
+            try:
+                settled, history_errors = settle_pending(history_db, _get_json)
+                history = history_rows(history_db)
+            except Exception as history_exc:
+                history_warning = f"History refresh unavailable: {history_exc}"
+        output = write_workbook(games, analyses, season, week, history=history)
+        success_count = (len(games) - len(failures) if use_odds_api else
+                         sum(bool(a.get("ai_providers_used")) for a in analyses))
         message = (
             f"NFL Season {season}, Week {week}\n"
             f"{len(games)} matchups exported.\n"
             f"AI analysis completed for {success_count} of {len(games)} games.\n"
             + ("Cached analysis reused; no AI API calls were made.\n" if reuse_cache else
                "Only missing/incomplete cache entries were refreshed; complete entries were reused.\n" if refresh_incomplete else
-               "Fresh independent research and multi-provider analysis completed; results were saved to the local cache.\n")
+               ("Fresh independent research completed with The Odds API disabled; prop suggestions are unverified.\n" if not use_odds_api else
+                "Fresh independent research and AI analysis completed; results were saved to the local cache.\n"))
             + f"\nSaved to:\n{output}"
         )
+        if not use_odds_api:
+            if history is not None:
+                message += (f"\n\nHistorical tracker: {recorded} new frozen pregame selections; "
+                            f"{settled} newly graded; {len(history)} total selections; {history_errors} result requests failed."
+                            " Paired AI/baseline results are separate from standalone no-AI results.")
+            if history_warning:
+                message += "\n" + history_warning
+            pregame = [(game, analysis) for game, analysis in zip(games, analyses)
+                       if not game_is_no_longer_pregame(game)]
+            covered = sum(len(a.get("research_based_picks") or []) >= 3 for _, a in pregame)
+            td_covered = sum(len(a.get("research_based_touchdown_scorers") or []) >= 3 for _, a in pregame)
+            complete = sum(len(a.get("research_based_picks") or []) >= 3 and len(a.get("research_based_touchdown_scorers") or []) >= 3 for _, a in pregame)
+            fallback_games = sum(bool(a.get("research_fallback_count") or a.get("research_td_fallback_count")) for _, a in pregame)
+            message += (f"\n\nResearch prop coverage: {covered}/{len(pregame)} pregame matchups with at least 3 props"
+                        f" ({fallback_games} received historical fallback ideas)."
+                        f"\nResearch TD coverage: {td_covered}/{len(pregame)} pregame matchups with 3 TD candidates."
+                        f"\nComplete research coverage: {complete}/{len(pregame)} pregame matchups.")
+            rest_entries = [entry for _, a in pregame for entry in a.get("starter_rest_context", [])]
+            if rest_entries:
+                confirmed_rest_count = sum(r["level"] == "confirmed_rest" for e in rest_entries for r in e["reports"])
+                workload_risk_count = sum(r["level"] == "workload_risk" for e in rest_entries for r in e["reports"])
+                message += (f"\nLate-season review: {len(rest_entries)//2} pregame matchups checked; "
+                            f"{confirmed_rest_count} named nonparticipation reports; {workload_risk_count} workload-risk reports. "
+                            "Clinching a playoff berth alone does not imply rest.")
+            conditional_count = sum(a.get("research_availability_contingencies", 0) for _, a in pregame)
+            if conditional_count:
+                message += (f"\nAvailability contingencies: {conditional_count} questionable or rest-risk player/market selections marked conditional; "
+                            "eligible separate reserves or an explicit no-reserve warning are listed in the workbook.")
+            comparisons = [a["research_ai_comparison"] for _, a in pregame
+                           if a.get("research_ai_comparison", {}).get("enabled")]
+            if comparisons:
+                totals = {key: sum(c.get(key, 0) for c in comparisons) for key in (
+                    "props_submitted", "props_validated", "props_rejected", "props_ai_selected",
+                    "props_novel", "props_baseline_overlap", "props_matchup_context_selected", "td_submitted", "td_validated",
+                    "td_rejected", "td_ai_selected", "td_baseline_overlap", "td_matchup_context_selected",
+                    "offered_prop_options", "offered_alternative_options", "offered_new_market_options", "offered_context_prop_options",
+                    "offered_td_options", "offered_context_td_options", "td_prop_player_overlap", "td_zero_recent_selected",
+                    "novel_market_count", "novel_threshold_count", "invalid_factor_references")}
+                message += (f"\nAI matchup discovery: {totals['props_validated']}/{totals['props_submitted']} submitted props validated; "
+                            f"{totals['props_ai_selected']} selected, {totals['props_novel']} new market/threshold ideas; "
+                            f"{totals['novel_market_count']} new player markets, {totals['novel_threshold_count']} alternate thresholds; "
+                            f"{totals['props_matchup_context_selected']} with contextual factors; "
+                            f"{totals['props_baseline_overlap']} final prop selections overlap with baseline. "
+                            f"TDs: {totals['td_validated']}/{totals['td_submitted']} validated, "
+                            f"{totals['td_ai_selected']} AI-selected, {totals['td_matchup_context_selected']} with contextual factors, "
+                            f"{totals['td_baseline_overlap']} baseline overlap. "
+                            "Agreement and novelty do not measure predictive accuracy.")
+                message += (f"\nAI option audit: {totals['offered_prop_options']} player-prop options; "
+                            f"{totals['offered_alternative_options']} alternatives ({totals['offered_new_market_options']} different player-market options), "
+                            f"{totals['offered_context_prop_options']} with applicable matchup factors; "
+                            f"{totals['offered_td_options']} TD options; invalid optional factor references omitted: "
+                            f"{totals['invalid_factor_references']}.")
+                message += (f"\nIndependent TD audit: {totals['offered_context_td_options']}/{totals['offered_td_options']} offered with matchup context; "
+                            f"{totals['td_prop_player_overlap']} TD selections also appear in player props; "
+                            f"{totals['td_zero_recent_selected']} TD selections with zero recent scoring games.")
+                reasons = {}
+                for comparison in comparisons:
+                    for reason, count in comparison.get("rejection_reasons", {}).items():
+                        reasons[reason] = reasons.get(reason, 0) + count
+                if reasons:
+                    message += "\nAI proposal rejections: " + "; ".join(f"{reason}={n}" for reason, n in sorted(reasons.items()))
+            for game, analysis in pregame:
+                count = len(analysis.get("research_based_picks") or [])
+                td_count = len(analysis.get("research_based_touchdown_scorers") or [])
+                weather_status = (analysis.get("game_weather") or {}).get("status", "unavailable")
+                message += (f"\n  {game['Away Team']} at {game['Home Team']}: {count} research props; {td_count} TD candidates; weather: {weather_status}"
+                            + (" — evidence/analysis shortfall" if count < 3 or td_count < 3 else ""))
+                comparison = analysis.get("research_ai_comparison", {})
+                if comparison.get("enabled"):
+                    message += (f"; offered/validated/selected/novel props: {comparison.get('offered_prop_options', 0)}/"
+                                f"{comparison.get('props_validated', 0)}/{comparison.get('props_ai_selected', 0)}/"
+                                f"{comparison.get('props_novel', 0)}; context props: {comparison.get('props_matchup_context_selected', 0)}")
         provider_usage = get_provider_usage_stats()
         usage_lines = []
         for provider_name, stats in sorted(provider_usage.items()):
@@ -1090,6 +1605,20 @@ def main() -> int:
         if provider_failures:
             provider_summary += "\nProvider failures: " + " | ".join(provider_failures)
         message += f"\n\nAI provider ensemble:\n{provider_summary}\n\nProvider API usage:\n{usage_report}"
+        odds_usage = get_run_usage_stats()
+        message += (
+            "\n\nOdds API credit monitor:\n"
+            f"Preflight status: {odds_preflight.get('status', 'not checked')}\n"
+            f"Credits remaining (preflight): {odds_preflight.get('requests_remaining', 'unknown')}\n"
+            f"Conservative maximum estimate for selected slate: {estimated_odds_max}\n"
+            f"API requests this run: {odds_usage.get('requests', 0)}\n"
+            f"Credits charged this run (from x-requests-last): {odds_usage.get('credits_used', 0)}\n"
+            f"Latest reported remaining: {odds_usage.get('requests_remaining', 'unknown')}\n"
+            f"Protected reserve: {int(__import__('os').environ.get('ODDS_API_RESERVE_CREDITS', '25'))} "
+            "credits (configurable with ODDS_API_RESERVE_CREDITS)."
+            if use_odds_api else
+            "\n\nOdds API credit monitor: disabled by user (--no-odds-api)."
+        )
         if failures:
             message += f"\n\n{len(failures)} matchup analyses failed. See Betting_Spreads.log."
         log_path.write_text(message + ("\n\n" + "\n".join(failures) if failures else "") + "\n", encoding="utf-8")

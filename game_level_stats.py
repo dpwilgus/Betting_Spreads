@@ -163,6 +163,7 @@ def build_statistical_game_analysis(
         })
 
     projections: list[float | None] = []
+    projection_components: list[str] = []
     for index, team in enumerate(teams):
         opponent = teams[1 - index]
         offense_season = team["season_points_for_per_game"]
@@ -184,12 +185,16 @@ def build_statistical_game_analysis(
         )
         if offense_blend is None and defense_blend is None:
             projections.append(None)
+            projection_components.append(f"{team['team']}: unavailable")
         elif offense_blend is None:
             projections.append(round(defense_blend, 1))
+            projection_components.append(f"{team['team']}: opponent defense only")
         elif defense_blend is None:
             projections.append(round(offense_blend, 1))
+            projection_components.append(f"{team['team']}: offense only")
         else:
             projections.append(round((offense_blend + defense_blend) / 2, 1))
+            projection_components.append(f"{team['team']}: offense and opponent defense")
 
     quotes = research.get("verified_sportsbook_game_markets", [])
     quotes = quotes if isinstance(quotes, list) else []
@@ -284,7 +289,8 @@ def build_statistical_game_analysis(
         "methodology": (
             "Deterministic calculation only: 60% season scoring/allowance average plus 40% last-five "
             "average where available; projected team points are the mean of the team's blended scoring "
-            "rate and opponent's blended points-allowed rate. No AI-generated game-level analysis."
+            "rate and opponent's blended points-allowed rate when both are available; otherwise use the available component. "
+            + "; ".join(projection_components) + ". No AI-generated game-level analysis."
         ),
         "teams": teams,
         "projected_away_points": away_points,

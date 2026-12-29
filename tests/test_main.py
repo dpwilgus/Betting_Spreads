@@ -33,58 +33,59 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 23,
+            "analysis_version": 25,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
-    def test_cache_with_exact_free_tier_counts_is_complete(self):
-        cached = {
+    def _valid_cached_analysis(self):
+        return {
             "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(3)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
-            "injury_impact": [],
-            "player_research_summary": [],
-            "analysis_version": 23,
-            "analysis_quality_status": "COMPLETE",
-            "statistical_game_analysis": {},
-            "ai_provider": "gemini",
+            "injury_impact": [], "player_research_summary": [],
+            "analysis_version": 25, "analysis_quality_status": "COMPLETE",
+            "statistical_game_analysis": {}, "ai_provider": "gemini",
         }
-        self.assertTrue(_cached_analysis_is_complete(cached))
+
+    def test_cache_with_exact_free_tier_counts_is_complete(self):
+        self.assertTrue(_cached_analysis_is_complete(self._valid_cached_analysis()))
 
     def test_cache_rejects_player_prop_without_exact_quote_verification_flag(self):
-        cached = {
-            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5",
-                       "market_source": "https://the-odds-api.com/"} for _ in range(5)],
-            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)",
-                                   "market_source": "https://the-odds-api.com/"} for _ in range(3)],
-            "analysis_version": 23,
-            "analysis_quality_status": "COMPLETE",
-            "statistical_game_analysis": {},
-            "player_research_summary": [],
-            "ai_provider": "gemini",
-        }
+        cached = self._valid_cached_analysis()
+        self.assertTrue(_cached_analysis_is_complete(cached))
+        del cached["picks"][0]["market_quote_verified"]
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_rejects_pick_without_player_prop_market_type(self):
-        cached = {
-            "picks": [{"market_line": "Over 50.5", "market_source": "https://the-odds-api.com/"} for _ in range(5)],
-            "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
-            "injury_impact": [],
-            "player_research_summary": [],
-            "analysis_version": 23,
-            "analysis_quality_status": "COMPLETE",
-            "statistical_game_analysis": {},
-            "ai_provider": "gemini",
-        }
+        cached = self._valid_cached_analysis()
+        self.assertTrue(_cached_analysis_is_complete(cached))
+        del cached["picks"][0]["market_type"]
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def test_cache_rejects_malformed_pick_and_scorer_rows(self):
-        cached = {
-            "picks": [None] * 5,
-            "touchdown_scorers": [None] * 3,
-            "analysis_version": 23,
-        }
-        self.assertFalse(_cached_analysis_is_complete(cached))
+        for collection in ("picks", "touchdown_scorers"):
+            with self.subTest(collection=collection):
+                cached = self._valid_cached_analysis()
+                self.assertTrue(_cached_analysis_is_complete(cached))
+                cached[collection][0] = None
+                self.assertFalse(_cached_analysis_is_complete(cached))
+
+    def test_cache_writers_use_independent_temporary_paths(self):
+        with tempfile.TemporaryDirectory() as directory, patch("main.application_directory", return_value=Path(directory)):
+            game = self.games[0]
+            original_replace = Path.replace
+            observed = []
+            def interleaved_replace(source, destination):
+                observed.append(source)
+                if len(observed) == 1:
+                    _save_cached_analysis(game, {"writer": "second"})
+                    self.assertEqual(json.loads(source.read_text()), {"writer": "first"})
+                return original_replace(source, destination)
+            with patch.object(Path, "replace", autospec=True, side_effect=interleaved_replace):
+                _save_cached_analysis(game, {"writer": "first"})
+            self.assertEqual(len(set(observed)), 2)
+            self.assertEqual(json.loads(_analysis_cache_path(game).read_text()), {"writer": "first"})
+            self.assertEqual(list(_analysis_cache_path(game).parent.glob("*.tmp")), [])
 
     def test_cache_save_uses_atomic_replace_and_preserves_prior_file_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -103,7 +104,16 @@ class MatchupFilterTests(unittest.TestCase):
                     json.loads(cache_path.read_text(encoding="utf-8")),
                     {"prior": True},
                 )
-                self.assertFalse(cache_path.with_suffix(cache_path.suffix + ".tmp").exists())
+                self.assertEqual(list(cache_path.parent.glob("*.tmp")), [])
+
+    def test_research_only_cache_never_overwrites_verified_cache(self):
+        with tempfile.TemporaryDirectory() as directory, patch("main.application_directory", return_value=Path(directory)):
+            game = self.games[0]
+            _save_cached_analysis(game, {"verified": True})
+            _save_cached_analysis(game, {"research_mode": "research_only_no_sportsbook_odds"})
+            self.assertEqual(json.loads(_analysis_cache_path(game).read_text()), {"verified": True})
+            self.assertEqual(json.loads(_analysis_cache_path(game, research_only=True).read_text()),
+                             {"research_mode": "research_only_no_sportsbook_odds"})
 
     def test_cache_without_current_version_or_provider_is_incomplete(self):
         cached = {
@@ -129,7 +139,7 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 23,
+            "analysis_version": 25,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",
@@ -194,6 +204,13 @@ class MatchupFilterTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     requested_week(arguments)
 
+    def test_january_regular_season_week_uses_preceding_year(self):
+        from datetime import datetime, timezone
+        with patch("main.datetime") as clock:
+            clock.now.return_value = datetime(2027, 1, 1, 16, tzinfo=timezone.utc)
+            self.assertEqual(scoreboard_url(17), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=2026&seasontype=2&week=17")
+            self.assertIn("dates=2025", scoreboard_url(17, 2025))
+
     def test_scoreboard_url_targets_requested_regular_season_week(self):
         self.assertEqual(
             scoreboard_url(11, 2026),
@@ -204,6 +221,18 @@ class MatchupFilterTests(unittest.TestCase):
             "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=2024&seasontype=2&week=11",
         )
         self.assertEqual(scoreboard_url(), "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
+
+    def test_primary_odds_error_retains_observed_usage(self):
+        research = {"research_text": "Current matchup research", "sources": []}
+        before = {"requests": 2, "credits_used": 3, "requests_remaining": 90}
+        after = {"requests": 3, "credits_used": 5, "requests_remaining": 88}
+        with patch("main.get_run_usage_stats", side_effect=[before, after]), \
+             patch("main.fetch_event_quotes", side_effect=RuntimeError("market failure")):
+            with self.assertRaisesRegex(RuntimeError, "market failure"):
+                attach_sportsbook_quotes({"Away Team": "Away", "Home Team": "Home"}, research)
+        self.assertEqual(research["odds_api_usage"]["requests_used_this_matchup"], 1)
+        self.assertEqual(research["odds_api_usage"]["credits_used_this_matchup"], 2)
+        self.assertEqual(research["odds_api_usage"]["requests_remaining"], 88)
 
     def test_cached_supplement_does_not_replace_live_odds_api_usage(self):
         research = {"research_text": "Current matchup research", "sources": []}

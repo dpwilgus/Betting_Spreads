@@ -169,14 +169,14 @@ def _configure_keys() -> None:
         )
 
 
-def ensure_configured() -> list[tuple[Provider, str]]:
+def ensure_configured(allow_key_prompt: bool = True) -> list[tuple[Provider, str]]:
     """Return providers with credentials cached for the current analysis run."""
     global _CONFIGURED_PROVIDERS_CACHE
     if _CONFIGURED_PROVIDERS_CACHE is not None:
         return list(_CONFIGURED_PROVIDERS_CACHE)
 
     configured = _configured_providers()
-    if not configured:
+    if not configured and allow_key_prompt:
         _configure_keys()
         configured = _configured_providers()
     if not configured:
@@ -381,6 +381,8 @@ def generate_json(
     validator: Callable[[dict[str, Any]], None] | None = None,
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
     provider_filter: str | None = None,
+    compact_research: bool = False,
+    failure_log: list[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Try configured providers in order, optionally restricting the call to one provider."""
     configured = [
@@ -391,24 +393,28 @@ def generate_json(
     if not configured:
         raise RuntimeError("No configured AI providers remain available for this run. Check API keys and quotas.")
 
-    failures = []
+    failures = failure_log if failure_log is not None else []
     for provider, key in configured:
-        provider_system, provider_user = (
-            prompt_factory(provider.name) if prompt_factory else (system_prompt, user_prompt)
-        )
-        if provider.name == "groq":
-            output_tokens = max(
-                256, min(int(os.environ.get("GROQ_MAX_COMPLETION_TOKENS", "1600")), 1600)
+        try:
+            provider_system, provider_user = (
+                prompt_factory(provider.name) if prompt_factory else (system_prompt, user_prompt)
             )
-            estimated_total = _estimate_prompt_tokens(provider_system, provider_user) + output_tokens
-            if estimated_total > 6500:
-                failures.append(
-                    "groq: request skipped by local TPM preflight "
-                    f"(estimated prompt + output {estimated_total} tokens; 6,500-token safety budget under the 8,000 TPM limit)."
+            if provider.name == "groq":
+                output_tokens = max(
+                    256, min(int(os.environ.get("GROQ_MAX_COMPLETION_TOKENS", "1600")), 1600)
                 )
-                continue
+                estimated_total = _estimate_prompt_tokens(provider_system, provider_user) + output_tokens
+                if estimated_total > 6500:
+                    failures.append(
+                        "groq: request skipped by local TPM preflight "
+                        f"(estimated prompt + output {estimated_total} tokens; 6,500-token safety budget under the 8,000 TPM limit)."
+                    )
+                    continue
+        except Exception as exc:
+            failures.append(f"{provider.name}: prompt setup failed: {exc}")
+            continue
         request_user_prompt = provider_user
-        for attempt in range(3):
+        for attempt in range(2 if compact_research else 3):
             try:
                 result = _call_provider(provider, key, provider_system, request_user_prompt)
                 if not isinstance(result, dict):
@@ -438,6 +444,9 @@ def generate_json(
                 # exceed the same window again; record it and fall through to the
                 # next configured provider for this matchup instead.
                 if exc.code == 429 and "tokens per minute" in body.lower():
+                    if compact_research and attempt == 0 and (retry_after or wait_match) and 0 < delay <= 15:
+                        time.sleep(delay + 0.5)
+                        continue
                     failures.append(f"{provider.name}: HTTP {exc.code} {body}")
                     break
                 quota_exhausted = exc.code == 429 and any(
@@ -446,7 +455,7 @@ def generate_json(
                                    "daily limit", "billing")
                 )
                 transient = exc.code >= 500 or (exc.code == 429 and not quota_exhausted)
-                if transient and attempt < 2:
+                if transient and attempt < (1 if compact_research else 2):
                     # Respect provider-supplied retry windows instead of retrying too early.
                     time.sleep(min(max(delay, 0.5), 60))
                     continue
@@ -504,22 +513,27 @@ def generate_json_ensemble(
     user_prompt: str,
     validator: Callable[[dict[str, Any]], None] | None = None,
     prompt_factory: Callable[[str], tuple[str, str]] | None = None,
+    allow_key_prompt: bool = True,
+    compact_research: bool = False,
 ) -> tuple[list[tuple[dict[str, Any], str]], list[str], list[str]]:
     """Use one successful provider with automatic fallback; opt into multi-model voting explicitly."""
-    configured = ensure_configured()
+    configured = ensure_configured() if allow_key_prompt else ensure_configured(allow_key_prompt=False)
     configured_names = [provider.name for provider, _ in configured]
     # Free-tier default: use the first successful provider with automatic fallback.
     # Set BETTING_AI_ENSEMBLE=1 only to opt into multi-provider ensemble voting.
     ensemble_setting = os.environ.get("BETTING_AI_ENSEMBLE", "0").strip().lower()
     ensemble_enabled = ensemble_setting == "1"
     if not ensemble_enabled:
+        failures: list[str] = []
         result, provider_name = generate_json(
             system_prompt,
             user_prompt,
             validator=validator,
             prompt_factory=prompt_factory,
+            failure_log=failures,
+            **({"compact_research": True} if compact_research else {}),
         )
-        return [(result, provider_name)], [], configured_names
+        return [(result, provider_name)], failures, configured_names
 
     results: list[tuple[dict[str, Any], str]] = []
     failures: list[str] = []
@@ -531,6 +545,7 @@ def generate_json_ensemble(
                 validator=validator,
                 prompt_factory=prompt_factory,
                 provider_filter=provider.name,
+                **({"compact_research": True} if compact_research else {}),
             )
             results.append((result, provider_name))
         except Exception as exc:

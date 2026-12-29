@@ -8,3 +8,5 @@ dist/
 .DS_Store
 NFL_Weekly_Matchups.xlsx
 Betting_Spreads.log
+research_history.sqlite3*
+NFL_Research_History.xlsx
