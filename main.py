@@ -14,7 +14,7 @@ import traceback
 import urllib.error
 import urllib.request
 from urllib.parse import urlencode
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -34,7 +34,8 @@ from sportsbook_odds import (
     summarize_quotes, ensure_api_key_configured, research_supports_first_td,
     reset_odds_api_run_state, get_credit_status, get_run_usage_stats,
 )
-from game_selector import select_games_gui
+from game_selector import select_games_gui, select_sport_gui
+from college_football import fetch_college_games, collect_college_research
 
 ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
 HEADERS = {"User-Agent": "Betting-Spreads/2.0 (NFL matchup analysis exporter)"}
@@ -140,6 +141,15 @@ def extract_games(data: dict) -> tuple[list[dict], object, object]:
 
 def game_is_no_longer_pregame(game: dict) -> bool:
     """Avoid generating pregame bets for games that are live or already finished."""
+    if game.get("sport") == "college":
+        # Fail closed on unknown state or a passed kickoff (even if feed is stale).
+        if game.get("scoreboard_state") != "pre":
+            return True
+        try:
+            if datetime.fromisoformat(game["event_start_utc"].replace("Z", "+00:00")) <= datetime.now(ET):
+                return True
+        except (KeyError, ValueError, TypeError):
+            return True
     status = str(game.get("Game Status", "")).lower()
     return any(marker in status for marker in (
         "final", "completed", "in progress", "halftime", "quarter", "overtime"
@@ -186,6 +196,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         f"Kickoff: {game.get('Game Date (ET)', 'Unknown')} | "
         f"ESPN game line: {game.get('Betting Line', 'Unavailable')}"
     )
+    if game.get("sport") == "college":
+        sheet["A2"] = str(sheet["A2"].value) + f" | {game.get('bowl') or 'Ranked college football'}"
     sheet["A2"].font = Font(italic=True, color="17365D")
     sheet["A2"].alignment = Alignment(wrap_text=True)
 
@@ -223,7 +235,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
         )
         quality_status = analysis.get("analysis_quality_status", "UNKNOWN")
         quality_label = (
-            "QUALITY DEGRADED — fewer than three verified player props or three verified TD props; review data gaps below"
+            ("QUALITY DEGRADED — fewer than five verified player props or three verified TD props; review data gaps below" if game.get("sport") == "college" else "QUALITY DEGRADED — fewer than three verified player props or three verified TD props; review data gaps below")
             if quality_status == "DEGRADED" else f"Quality: {quality_status}"
         )
         sheet["A3"] = (
@@ -436,7 +448,9 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     ]
     if not scorers:
         sheet.merge_cells(start_row=td_start + 2, start_column=1, end_row=td_start + 2, end_column=11)
-        sheet.cell(td_start + 2, 1, "No touchdown scorer met the evidence threshold.")
+        sheet.cell(td_start + 2, 1, ("No verified sportsbook touchdown quote; see separate research candidates below."
+                   if game.get("sport") == "college" and analysis.get("research_based_touchdown_scorers")
+                   else "No touchdown scorer met the evidence threshold."))
     for row_num, scorer in enumerate(scorers, td_start + 2):
         values = [
             scorer.get("rank", row_num - td_start - 1), scorer.get("player", ""),
@@ -477,7 +491,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             scorer.get("rank", row_num - research_td_start - 1), scorer.get("player", ""),
             scorer.get("team", ""), scorer.get("availability", "Not confirmed"),
             scorer.get("availability_evidence", "No current evidence supplied"),
-            "NOT VERIFIED — no sportsbook quote requested",
+            scorer.get("market_line") or "NOT VERIFIED — no sportsbook quote requested",
             scorer.get("average_per_game", "Not available"),
             (f"{scorer['historical_hits']}/{scorer['historical_sample']} recent (not a prediction)"
              if scorer.get("historical_hits") is not None and scorer.get("historical_sample")
@@ -623,6 +637,8 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
         )
         return
     requested_markets = tuple(dict.fromkeys((*GAME_MARKETS, *PASS1_MARKETS)))
+    if game.get("sport") == "college":
+        requested_markets = tuple(dict.fromkeys((*requested_markets, *SUPPLEMENTAL_PLAYER_MARKETS)))
     try:
         pass1 = fetch_event_quotes(game, requested_markets)
     except Exception:
@@ -646,7 +662,7 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
     }
     supplemental_errors = []
     td_status = "not_needed"
-    if len(primary_selection_keys) < 3:
+    if len(primary_selection_keys) < 3 and game.get("sport") != "college":
         try:
             supplemental = fetch_event_quotes(game, SUPPLEMENTAL_PLAYER_MARKETS)
             quotes.extend(supplemental.get("quotes", []))
@@ -659,7 +675,7 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
                 f"player-market supplement failed: {type(exc).__name__}: {exc}"
             )
             pass2_status = "supplemental_error"
-    if research_supports_first_td(research.get("research_text", "")):
+    if game.get("sport") != "college" and research_supports_first_td(research.get("research_text", "")):
         try:
             td_pass = fetch_event_quotes(game, PASS2_TD_MARKETS)
             quotes.extend(td_pass.get("quotes", []))
@@ -709,8 +725,8 @@ def attach_sportsbook_quotes(game: dict, research: dict, use_odds_api: bool = Tr
     )
     if pass1.get("status") != "no_api_key":
         research.setdefault("sources", []).append({
-            "title": "The Odds API market discovery and live NFL sportsbook odds",
-            "url": "https://the-odds-api.com/sports/nfl-odds.html",
+            "title": "The Odds API market discovery and live sportsbook odds",
+            "url": "https://the-odds-api.com/sports-odds-data/ncaa-football-odds.html" if game.get("sport") == "college" else "https://the-odds-api.com/sports/nfl-odds.html",
         })
     research["odds_api_status"] = (
         f"Discovery: {len(available)} listed markets; "
@@ -1025,21 +1041,27 @@ def _write_history_sheet(workbook: Workbook, rows: list[dict], standalone: bool 
 
 def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object,
                    history: list[dict] | None = None) -> Path:
-    output = application_directory() / "NFL_Weekly_Matchups.xlsx"
+    college = bool(games and games[0].get("sport") == "college")
+    output = application_directory() / ("CFB_Matchups.xlsx" if college else "NFL_Weekly_Matchups.xlsx")
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Weekly Matchups"
     sheet.sheet_view.showGridLines = False
-    sheet.append(["NFL Weekly Matchups"])
+    sheet.append(["College Football Matchups" if college else "NFL Weekly Matchups"])
     sheet.append([
-        f"Season: {season}", f"Week: {week}",
+        f"Season: {season}", f"Slate: {week}" if college else f"Week: {week}",
         f"Updated: {datetime.now(ET).strftime('%Y-%m-%d %I:%M %p ET')}",
     ])
     sheet.append([])
     headers = ["Game Date (ET)", "Away Team", "Home Team", "Betting Line", "Game Status"]
+    if college:
+        headers += ["Away Rank", "Home Rank", "Bowl / Playoff"]
     sheet.append(headers)
     for game in games:
-        sheet.append([game.get(header, "") for header in headers])
+        values = [game.get(header, "") for header in headers[:5]]
+        if college:
+            values += [game.get("away_rank"), game.get("home_rank"), game.get("bowl")]
+        sheet.append(values)
 
     sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
     sheet["A1"].font = Font(bold=True, size=16, color="FFFFFF")
@@ -1052,10 +1074,10 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     for row in sheet.iter_rows(min_row=5):
         for cell in row:
             cell.alignment = Alignment(vertical="center", wrap_text=True)
-    for col, width in enumerate([27, 24, 24, 24, 22], 1):
+    for col, width in enumerate([27, 24, 24, 24, 22] + ([12, 12, 58] if college else []), 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
     sheet.freeze_panes = "A5"
-    sheet.auto_filter.ref = f"A4:E{sheet.max_row}"
+    sheet.auto_filter.ref = f"A4:{get_column_letter(len(headers))}{sheet.max_row}"
 
     used = {sheet.title}
     for game, analysis in zip(games, analyses):
@@ -1134,7 +1156,7 @@ def _analysis_cache_path(game: dict, research_only: bool = False) -> Path:
     ))
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     filename = f"{digest}.research-only.json" if research_only else f"{digest}.json"
-    return application_directory() / "analysis_cache" / filename
+    return application_directory() / ("college_analysis_cache" if game.get("sport") == "college" else "analysis_cache") / filename
 
 
 def _save_cached_analysis(game: dict, analysis: dict) -> None:
@@ -1318,7 +1340,34 @@ def main() -> int:
     reset_research_cache()
     log_path = application_directory() / "Betting_Spreads.log"
     try:
-        if "--history-only" in sys.argv[1:]:
+        command_args = list(sys.argv[1:])
+        college = False
+        day = None
+        cfp_only = "--cfp-only" in command_args
+        if "--sport" in command_args:
+            index = command_args.index("--sport")
+            if index + 1 >= len(command_args) or command_args[index+1] not in {"nfl", "college"}:
+                raise ValueError("Use --sport nfl or --sport college.")
+            college = command_args[index+1] == "college"
+        elif not command_args:
+            sport, day, cfp_only, no_odds_gui, no_ai_gui = select_sport_gui()
+            college = sport == "college"
+            if no_odds_gui:
+                command_args.append("--no-odds-api")
+            if no_ai_gui:
+                command_args.append("--no-ai")
+        if "--date" in command_args:
+            index = command_args.index("--date")
+            if index + 1 >= len(command_args):
+                raise ValueError("Use --date YYYY-MM-DD.")
+            day = date.fromisoformat(command_args[index+1])
+        if not college and (day or cfp_only):
+            raise ValueError("--date and --cfp-only require --sport college.")
+        if college:
+            log_path = application_directory() / "College_Football.log"
+            if any(f in command_args for f in ("--week", "--sunday-only", "--history-only", "--reuse-cache", "--refresh-incomplete")):
+                raise ValueError("College mode uses --date/--cfp-only and fresh research; NFL week/history/cache flags are not supported.")
+        if "--history-only" in command_args:
             db = application_directory() / DB_NAME
             settled, errors = settle_pending(db, _get_json)
             rows = history_rows(db)
@@ -1340,15 +1389,17 @@ def main() -> int:
         selected_week = requested_week(sys.argv[1:])
         if reuse_cache and "--no-odds-api" in sys.argv[1:]:
             raise ValueError("--reuse-cache cannot be combined with --no-odds-api; run fresh research to generate unverified suggestions.")
-        no_ai = "--no-ai" in sys.argv[1:]
-        if no_ai and "--no-odds-api" not in sys.argv[1:]:
+        no_ai = "--no-ai" in command_args
+        if no_ai and "--no-odds-api" not in command_args:
             raise ValueError("--no-ai requires --no-odds-api.")
-        data = fetch_scoreboard(week=selected_week)
-        games, season, week = extract_games(data)
-        games = filter_sunday_games(games, "--sunday-only" in sys.argv[1:])
-        games = filter_requested_matchup(games, sys.argv[1:])
-        command_args = sys.argv[1:]
-        if not any(flag in command_args for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api')):
+        if college:
+            games, season, week = fetch_college_games(day, cfp_only)
+        else:
+            data = fetch_scoreboard(week=selected_week)
+            games, season, week = extract_games(data)
+            games = filter_sunday_games(games, "--sunday-only" in command_args)
+        games = filter_requested_matchup(games, command_args)
+        if not sys.argv[1:] or not any(flag in sys.argv[1:] for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api', '--date', '--cfp-only')):
             games = select_games_gui(games)
         use_odds_api = "--no-odds-api" not in command_args
         if not reuse_cache:
@@ -1381,7 +1432,7 @@ def main() -> int:
             print("Odds API credit monitor could not refresh live balance: " + str(odds_preflight.get("message", "unknown")), flush=True)
         analyses = []
         failures = []
-        history_db = application_directory() / DB_NAME if not use_odds_api else None
+        history_db = application_directory() / DB_NAME if not use_odds_api and not college else None
         recorded = 0
         history_warning = ""
         progress_window = ProgressWindow(len(games))
@@ -1412,7 +1463,7 @@ def main() -> int:
                         if is_complete:
                             analysis = _load_cached_analysis(game)
                         else:
-                            research = collect_game_research(game)
+                            research = collect_college_research(game) if college else collect_game_research(game)
                             try:
                                 attach_sportsbook_quotes(game, research, use_odds_api=use_odds_api)
                             except Exception as odds_exc:
@@ -1424,7 +1475,7 @@ def main() -> int:
                                 research["ai_enabled"] = False
                             analysis = analyze_game(game, research)
                     else:
-                        research = collect_game_research(game)
+                        research = collect_college_research(game) if college else collect_game_research(game)
                         try:
                             attach_sportsbook_quotes(game, research, use_odds_api=use_odds_api)
                         except Exception as odds_exc:
@@ -1487,10 +1538,10 @@ def main() -> int:
             except Exception as history_exc:
                 history_warning = f"History refresh unavailable: {history_exc}"
         output = write_workbook(games, analyses, season, week, history=history)
-        success_count = (len(games) - len(failures) if use_odds_api else
+        success_count = (len(games) - len(failures) if use_odds_api and not college else
                          sum(bool(a.get("ai_providers_used")) for a in analyses))
         message = (
-            f"NFL Season {season}, Week {week}\n"
+            f"{'College Football' if college else 'NFL'} Season {season}, {'Slate' if college else 'Week'} {week}\n"
             f"{len(games)} matchups exported.\n"
             f"AI analysis completed for {success_count} of {len(games)} games.\n"
             + ("Cached analysis reused; no AI API calls were made.\n" if reuse_cache else
@@ -1508,11 +1559,12 @@ def main() -> int:
                 message += "\n" + history_warning
             pregame = [(game, analysis) for game, analysis in zip(games, analyses)
                        if not game_is_no_longer_pregame(game)]
-            covered = sum(len(a.get("research_based_picks") or []) >= 3 for _, a in pregame)
+            target = 5 if college else 3
+            covered = sum(len(a.get("research_based_picks") or []) >= target for _, a in pregame)
             td_covered = sum(len(a.get("research_based_touchdown_scorers") or []) >= 3 for _, a in pregame)
-            complete = sum(len(a.get("research_based_picks") or []) >= 3 and len(a.get("research_based_touchdown_scorers") or []) >= 3 for _, a in pregame)
+            complete = sum(len(a.get("research_based_picks") or []) >= target and len(a.get("research_based_touchdown_scorers") or []) >= 3 for _, a in pregame)
             fallback_games = sum(bool(a.get("research_fallback_count") or a.get("research_td_fallback_count")) for _, a in pregame)
-            message += (f"\n\nResearch prop coverage: {covered}/{len(pregame)} pregame matchups with at least 3 props"
+            message += (f"\n\nResearch prop coverage: {covered}/{len(pregame)} pregame matchups with at least {target} props"
                         f" ({fallback_games} received historical fallback ideas)."
                         f"\nResearch TD coverage: {td_covered}/{len(pregame)} pregame matchups with 3 TD candidates."
                         f"\nComplete research coverage: {complete}/{len(pregame)} pregame matchups.")
@@ -1565,7 +1617,7 @@ def main() -> int:
                 td_count = len(analysis.get("research_based_touchdown_scorers") or [])
                 weather_status = (analysis.get("game_weather") or {}).get("status", "unavailable")
                 message += (f"\n  {game['Away Team']} at {game['Home Team']}: {count} research props; {td_count} TD candidates; weather: {weather_status}"
-                            + (" — evidence/analysis shortfall" if count < 3 or td_count < 3 else ""))
+                            + (" — evidence/analysis shortfall" if count < target or td_count < 3 else ""))
                 comparison = analysis.get("research_ai_comparison", {})
                 if comparison.get("enabled"):
                     message += (f"; offered/validated/selected/novel props: {comparison.get('offered_prop_options', 0)}/"
@@ -1620,7 +1672,7 @@ def main() -> int:
             "\n\nOdds API credit monitor: disabled by user (--no-odds-api)."
         )
         if failures:
-            message += f"\n\n{len(failures)} matchup analyses failed. See Betting_Spreads.log."
+            message += f"\n\n{len(failures)} matchup analyses failed. See {log_path.name}."
         log_path.write_text(message + ("\n\n" + "\n".join(failures) if failures else "") + "\n", encoding="utf-8")
         if sys.stdout is not None:
             print(message)

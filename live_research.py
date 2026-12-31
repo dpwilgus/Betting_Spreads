@@ -1414,6 +1414,9 @@ def _late_season_news(team: str, week: int) -> list[dict]:
 
 
 def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
+    if game.get("sport") == "college":
+        from college_football import collect_college_research
+        return collect_college_research(game)
     event_id = str(game.get("event_id", "")).strip()
     retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     sources = [{

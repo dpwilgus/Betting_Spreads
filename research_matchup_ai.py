@@ -33,13 +33,13 @@ def _context(research, teams, stats, weather):
     """Structured facts only; don't interpret unspecified units as per-game."""
     facts = {}
     groups = (
-        ("passing defense", {"passingYardsAllowed", "opponentPasserRating"}, PASS | {"td"}),
+        ("passing defense", {"passingYardsAllowed", "passingYardsAllowedPerGame", "opponentPasserRating"}, PASS | {"td"}),
         ("pass pressure", {"sacks", "quarterbackHits"}, {"py", "pc"}),
-        ("rushing defense", {"rushingYardsAllowed"}, RUSH | {"td"}),
-        ("scoring defense", {"pointsAllowed", "redZonePct", "yardsPerPlayAllowed"}, {"td"}),
+        ("rushing defense", {"rushingYardsAllowed", "rushingYardsAllowedPerGame"}, RUSH | {"td"}),
+        ("scoring defense", {"pointsAllowed", "pointsAllowedPerGame", "redZonePct", "yardsPerPlayAllowed"}, {"td"}),
     )
     for team in teams:
-        url = _source(research, f"ESPN statistics — {team}")
+        url = _source(research, f"ESPN statistics — {team}") or _source(research, f"ESPN current college team statistics — {team}")
         if not url:
             continue
         categories = (research.get("team_statistics", {}).get(team) or {}).get("categories", {})
@@ -56,7 +56,7 @@ def _context(research, teams, stats, weather):
     # When the collector has no genuine position-specific defensive metrics,
     # show scoring environment rather than relabeling generic tackle totals.
     for team in teams:
-        url = _source(research, f"ESPN recent game results — {team}")
+        url = _source(research, f"ESPN recent game results — {team}") or _source(research, f"ESPN college matchup summary")
         games = (research.get("team_recent_results") or {}).get(team, [])[:5]
         scores = [number(g.get("team_score")) for g in games]
         allowed = [number(g.get("opponent_score")) for g in games]
@@ -74,7 +74,7 @@ def _context(research, teams, stats, weather):
             continue
         if not re.search(r"\b(out|doubtful|questionable|ir|inactive|suspended)\b|injured reserve", status, re.I):
             continue
-        url = _source(research, f"ESPN Core API player injuries — {team}")
+        url = _source(research, f"ESPN Core API player injuries — {team}") or _source(research, f"ESPN current college roster — {team}")
         if not url:
             continue
         # Keep defensive injuries and offensive position changes distinguishable.
@@ -146,10 +146,11 @@ def _market_options(row, validate_prop):
 
 def prepare_prompt(rows, prop_pool, td_pool, research, teams, stats, weather, validate_prop):
     facts = _context(research, teams, stats, weather)
+    college = research.get("sport") == "college"
     instructions = (
-        'NFL analyst. Evaluate ANYTIME TDs FIRST, independently of the prop list; scoring role is not yardage role. '
-        'Compare own season TD/game, recent scoring games and opportunity, opponent/team scoring, and eligible matchup factors. '
-        'Then choose three distinct player props independently. Return JSON only: '
+        ('College football analyst. ' if college else 'NFL analyst. ') + 'Evaluate ANYTIME TDs FIRST, independently of the prop list; scoring role is not yardage role. '
+        'Compare own season TD/game, recent scoring games and opportunity, opponent/team scoring, and eligible matchup factors. ' +
+        ('Then choose five distinct player props independently. Return JSON only: ' if college else 'Then choose three distinct player props independently. Return JSON only: ') +
         '{"touchdown_scorers":[{"id":"T1","factors":["S","F2"]}],"picks":[{"id":"P1a","factors":["D2","U"]}]}. '
         'Use exact T IDs for scorers, P-option IDs for props. Prefer robust scoring evidence and expected workload; '
         'prioritize safe roles over rest risk. For each selection choose the most relevant matchup-specific allowed factor if one exists, '
@@ -304,7 +305,7 @@ def _factor_evidence(codes, row, market, side, facts, threshold=None):
                 season, recent = p["season_opportunities"], p["recent_opportunities"]
                 label = "documented scoring-role opportunities"
             else:
-                label = MARKETS[CODES[market]][2]
+                label = row.get("workload_keys", {}).get(CODES[market], MARKETS[CODES[market]][2])
                 season, last = row["workload"][label]
                 recent = sum(last)/len(last)
             change = recent-season
@@ -445,9 +446,10 @@ def reconcile(provider_results, offered, facts, prop_pool, td_pool, research, we
         key = f"{counter}: {reason}"
         comparison["rejection_reasons"][key] = comparison["rejection_reasons"].get(key, 0) + 1
     for td, pool, field, counter in ((False, prop_pool, "picks", "props"), (True, td_pool, "touchdown_scorers", "td")):
-        baseline_keys = {_key(p, td) for p in pool[:3]}
+        target = 3 if td or research.get("sport") != "college" else 5
+        baseline_keys = {_key(p, td) for p in pool[:target]}
         pool_keys = {_key(p, td) for p in pool}
-        comparison["baseline_"+counter] = [p["player"] if td else f"{p['player_or_team']} — {p['bet_description']}" for p in pool[:3]]
+        comparison["baseline_"+counter] = [p["player"] if td else f"{p['player_or_team']} — {p['bet_description']}" for p in pool[:target]]
         votes, accepted = {}, {}
         for response, _provider in provider_results:
             proposals = response.get(field, []) if isinstance(response, dict) else []
@@ -457,8 +459,8 @@ def reconcile(provider_results, offered, facts, prop_pool, td_pool, research, we
             comparison[counter+"_submitted"] += len(proposals)
             seen = set()
             for rank, proposal in enumerate(proposals):
-                if rank >= 3:
-                    reject(counter, "more than three proposals")
+                if rank >= target:
+                    reject(counter, f"more than {target} proposals" if target != 3 else "more than three proposals")
                     continue
                 if isinstance(proposal, str):
                     proposal = {"id": proposal, "factors": []}
@@ -513,10 +515,10 @@ def reconcile(provider_results, offered, facts, prop_pool, td_pool, research, we
                 item["ai_has_matchup_context"] = any(code not in {"U","S","Z"} for code in codes)
                 if evidence and not item["ai_has_matchup_context"]:
                     item["ai_matchup_rationale"] = "Player workload/scoring evidence only. " + item["ai_matchup_rationale"]
-                item["statistical_agreement"] = ("Same as baseline top 3" if key in baseline_keys else
+                item["statistical_agreement"] = (f"Same as baseline top {target}" if key in baseline_keys else
                                                 "Different selection from baseline" if key in pool_keys else
                                                 "New market/threshold; historical checks passed")
-                votes[key] = votes.get(key, 0)+3-rank
+                votes[key] = votes.get(key, 0)+target-rank
                 accepted.setdefault(key, item)
         selected, seen = [], set()
         ordered = [accepted[k] for k in sorted(votes, key=votes.get, reverse=True)] + pool
@@ -528,7 +530,7 @@ def reconcile(provider_results, offered, facts, prop_pool, td_pool, research, we
                 continue
             selected.append(item.copy())
             seen.add(name)
-            if len(selected) == 3:
+            if len(selected) == target:
                 break
         for rank, item in enumerate(selected, 1):
             item["rank"] = rank
@@ -590,7 +592,7 @@ def add_availability_contingencies(picks, scorers, rows, td_pool, validate_prop,
         else:
             exact_market = candidate["market_key"] == subject["market_key"]
             same_role = family(candidate["market_key"]) == family(subject["market_key"])
-            workload_key = MARKETS[candidate["market_key"]][2]
+            workload_key = candidate_row.get("workload_keys", {}).get(candidate["market_key"], MARKETS[candidate["market_key"]][2])
             workload = sum(candidate_row["workload"][workload_key][1]) / 3
             scoring_rate = 0
         role_reason = ("potential replacement for" in candidate_row["reason"].casefold()
