@@ -183,3 +183,5 @@ to the selected games. Direct NFL CLI usage remains supported; without the
 launcher, the paid engine reads previously archived quotes but makes no
 dedicated Odds API requests. College paid context is experimental and uses
 college-specific evidence; the NFL results grader is not applied to college.
+
+For numeric research thresholds, an Over is line-eligible only at the same or lower sportsbook line; an Under only at the same or higher line. A worse line is a pass. Always confirm current price and availability.

@@ -7,7 +7,7 @@ import math
 import re
 from statistics import mean
 from market_history import (key, instant, numeric, reference, independent_rows, normalize,
-                            break_even, decimal_price, fmt_price)
+                            break_even, decimal_price, fmt_price, line_rule)
 
 STAT_MARKETS = {
     "player_rush_yds": ("rushingYards","rushingAttempts",4,{"RB","QB"}),
@@ -234,6 +234,7 @@ def _row(game,history,team,player,market,side,point,signal,news,source,values,hi
     live_text,prior,be=_price_context(history,game,team,player,market,side,point,live)
     conditional=bool(rest or any("questionable" in s.casefold() for s in labels))
     risk="Small, selected historical sample; future role and price uncertain. This comparison is not expected value or a forecast."
+    if point is not None: risk += " " + line_rule(f"{side} {point:g}")
     if conditional: risk+=" Conditional on game-day availability/workload."
     return {"team":team,"player":player,"market":market,
             "selection":f"{side.title()} {point:g} {LABELS[market]}" if point is not None else "Anytime touchdown",
@@ -245,6 +246,31 @@ def _row(game,history,team,player,market,side,point,signal,news,source,values,hi
             "comparison":hits/sample-be if be is not None and sample>=3 else None,"historical_reference":prior,
             "news":" | ".join(f"{stamp.date()}: {headline}" for stamp,headline,_ in news),
             "news_sources":[url for _,_,url in news],"source":source,"conditional":conditional,"risk":risk}
+
+def write_matchup_watch(sheet, row, analysis, columns):
+    """A concise per-game summary; the shared tab carries full evidence."""
+    from openpyxl.styles import Alignment, Font, PatternFill
+    watch = analysis.get("role_value_watch") or []
+    if not watch:
+        return row
+    sheet.merge_cells(start_row=row,start_column=1,end_row=row,end_column=columns)
+    cell=sheet.cell(row,1,"EMERGING ROLE & VALUE WATCH — CONDITIONAL RESEARCH")
+    cell.font=Font(color="FFFFFF",bold=True);cell.fill=PatternFill("solid",fgColor="17365D")
+    row+=1
+    for item in watch:
+        sheet.merge_cells(start_row=row,start_column=1,end_row=row,end_column=columns)
+        text = (f"Watch: {item['player']} | {item['selection']} | {item['role']} | "
+                f"{item['hits']}/{item['sample']} observed | {item['price']} | {item['risk']}")
+        cell=sheet.cell(row,1,text)
+        if item.get("source"):cell.hyperlink=item["source"]
+        cell.alignment=Alignment(wrap_text=True,vertical="top")
+        if item["conditional"]:cell.fill=PatternFill("solid",fgColor="FFF2CC")
+        sheet.row_dimensions[row].height=48
+        row+=1
+    sheet.merge_cells(start_row=row,start_column=1,end_row=row,end_column=columns)
+    cell=sheet.cell(row,1,"See Role & Value Watch for source-linked reporting, exact price timestamps and historical comparisons. Observed rates are not predictions.")
+    cell.alignment=Alignment(wrap_text=True);sheet.row_dimensions[row].height=28
+    return row+2
 
 def add_sheet(workbook,games,analyses):
     from openpyxl.styles import Alignment,Font,PatternFill
