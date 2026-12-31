@@ -95,6 +95,9 @@ def _touchdown_profile(usage: dict, position: str, college: bool = False) -> dic
     # A scoring candidate must have current workload. A high-volume non-scorer
     # is a lower-tier watch candidate, never presented as a demonstrated scorer.
     volume = min(season_volume, recent_volume)
+    if (total > 0 and len(volume_games) >= 3 and recent_volume >= max(minimum,season_volume*1.25,season_volume+1)
+            and sum(v >= minimum for v in volume_games) >= 2):
+        volume = recent_volume
     if position == "QB":
         eligible = total >= 2 and volume >= minimum
     else:
@@ -185,7 +188,13 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 if college and workload == "receivingTargets" and workload not in (usage.get("season") or {}):
                     workload, minimum = "receptions", 2
                 volume = _stats(usage, workload)
-                if not values or not volume or min(volume[0], sum(volume[1]) / 3) < minimum:
+                if not values or not volume:
+                    continue
+                recent_volume = sum(volume[1]) / 3
+                established = min(volume[0], recent_volume) >= minimum
+                expanded_role = (recent_volume >= max(minimum, volume[0]*1.25, volume[0]+1)
+                                 and sum(v >= minimum for v in volume[1]) >= 2)
+                if not established and not expanded_role:
                     continue
                 if values[0] <= 0:
                     continue
@@ -201,6 +210,18 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
             for market in markets:
                 workload = workload_keys[market]
                 workload_stats[workload] = _stats(usage, workload)
+            # One newest independently archived previous-event line per market,
+            # selected before examining outcomes. Ignore user-imported quotes
+            # for automatic threshold construction.
+            anchors = {}
+            for market in markets:
+                observations = [q for q in research.get("market_history_rows", [])
+                    if q.get("team")==team and q.get("player_key")==key and q.get("market")==market
+                    and q.get("origin")=="odds_api" and q.get("event_id")!=str(research.get("market_event_id"))
+                    and number(q.get("point")) is not None]
+                latest = max(observations,key=lambda q:q["observed_at"],default=None)
+                if latest: anchors[market] = latest
+            watches = [w for w in research.get("role_value_watch",[]) if w.get("team")==team and name_key(w.get("player"))==key]
             rows.append({
                 "team": team, "player": player, "position": position,
                 "games": usage["games_available"], "availability": "; ".join(labels) or "No designation found; not confirmed active",
@@ -208,6 +229,7 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 "workload_minima": workload_minima, "td": td, "college": college,
                 "source": sources[key], "rest_risk": rest_risk(rest_context, team, player),
                 "reason": str(candidate.get("research_reason") or "")[:180],
+                "market_anchors": anchors, "value_watches": watches,
             })
         # Favor established, current workloads and retain deterministic order.
         rows.sort(key=lambda r: (
@@ -242,6 +264,15 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
             # Select one supported market per player; workload markets are
             # secondary choices when recent outcomes support the threshold.
             threshold = math.floor(average) + 0.5
+            anchor = row.get("market_anchors",{}).get(market)
+            anchored = False
+            if anchor:
+                prior = number(anchor.get("point"))
+                if prior is not None and prior > 0 and prior % 1 == .5 and abs(prior-threshold) <= max(2,average*.25):
+                    above = sum(v>prior for v in recent)
+                    # Use a preselected anchor if defensible, not line shopping.
+                    if max(above,len(recent)-above) >= 2:
+                        threshold,anchored = prior,True
             if threshold <= 0 or any(value < 0 for value in recent) and market == "player_receptions":
                 continue
             over = sum(value > threshold for value in recent)
@@ -253,10 +284,10 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
                 continue
             if side == "Under" and threshold < 0.70 * min(average, recent_average):
                 continue
-            choices.append((hits, market, side, threshold, average, recent_average, recent))
+            choices.append((hits, market, side, threshold, average, recent_average, recent, anchored))
         if not choices:
             continue
-        hits, market, side, threshold, average, recent_average, recent = max(choices, key=lambda c: (c[0], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
+        hits, market, side, threshold, average, recent_average, recent, anchored = max(choices, key=lambda c: (c[0], c[7], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
         label = MARKETS[market][0]
         result.append({
             "market_type": "Player Prop", "player_or_team": row["player"],
@@ -269,10 +300,11 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
             "statistical_rationale": (
                 f"ESPN: {average:.1f} season / {recent_average:.1f} last 3; "
                 f"recent results {', '.join(f'{v:g}' for v in recent)}; "
-                f"{hits}/3 on this side of the season-average model threshold."
+                f"{hits}/3 on this side of the {'archived prior-event reference line (not live)' if anchored else 'season-average model threshold'}."
             ),
             "risk_factors": "Small historical sample; no calibrated probability, matchup adjustment or live price.",
             "research_source": row["source"], "research_origin": "historical_fallback",
+            "threshold_basis": "Archived prior-event line (not current)" if anchored else "Season-average model threshold",
             "average_per_game": f"{label.capitalize()}: {average:.1f} season / {recent_average:.1f} last 3",
         })
         used.add(name_key(row["player"]))

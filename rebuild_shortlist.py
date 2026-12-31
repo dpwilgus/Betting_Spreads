@@ -80,7 +80,7 @@ def rebuild_shortlist(source: Path, output: Path) -> int:
             raise ValueError("Unsupported Weekly Matchups sheet layout.")
         games = [dict(zip(fields, row)) for row in weekly.iter_rows(min_row=5, max_col=5, values_only=True)
                  if row[1] and row[2]]
-        sheets = [s for s in workbook.worksheets if s.title not in {"Weekly Matchups", "Best Overall Bets", "Historical Results"}]
+        sheets = [s for s in workbook.worksheets if s.title not in {"Weekly Matchups", "Best Overall Bets", "Historical Results", "Sportsbook History", "Role & Value Watch"}]
         if not games or len(games) != len(sheets):
             raise ValueError("Could not match the weekly slate to the matchup sheets.")
         analyses = []

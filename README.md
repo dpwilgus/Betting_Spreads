@@ -243,3 +243,64 @@ cache reuse are not yet implemented.
 The Odds API uses `americanfootball_ncaaf` and discovers available markets before
 requesting them, protecting the same account reserve as NFL. Availability varies
 by event and sportsbook; no missing quote is classified as verified.
+
+## Unified football launcher and sportsbook history (experimental)
+
+Run from a source checkout with the existing Python virtual environment:
+```sh
+python unified_gui.py
+```
+The wizard chooses free/research or paid Gold Standard, configures keys via the
+OS keychain or environment, lets you check NFL/college football and then the
+specific pregame games. Up to 16 events total; college still requires a Top 25
+team. NBA, college basketball and hockey are future placeholders. Free mode
+disables the OpenAI paid fallback. Disabling AI uses the existing deterministic
+no-Odds research engine. Odds API is off by default; enabling it uses the
+existing reserve and quota protections. Loading schedules spends neither AI
+nor Odds API credits. Paid AI uses the existing web-assisted OpenAI engine in
+`paid_engine/`; its output and cache remain separate. College paid analysis is
+experimental and permits evidence-driven shortfalls rather than fake picks.
+The source wizard is not yet a packaged desktop release.
+
+The top-right paid estimate uses an editable USD/game planning allowance
+(default $1.50 based on a previous two-game run, not a tariff), or the recent
+median from your own completed usage ledger with user-entered current token
+and web-search pricing. It is not a dollar cap or guarantee. ChatGPT Plus
+does not include OpenAI API credits. A selected slate limits paid analysis
+attempts to its selected games. Independent preparation uses public ESPN and
+optional Odds API, then hands only the selected games to the paid engine.
+
+Each fresh run adds **Sportsbook History** and **Role & Value Watch**. The local
+SQLite archive (~/.betting_spreads/market_history.sqlite3; override with
+BETTING_MARKET_HISTORY_PATH) retains independently captured exact pregame
+player/market/side/line/book/price/source timestamps, with NFL and college
+separated. Repeated identical observations deduplicate. Prior games and earlier
+saved quotes for the current event are labeled historical, not current. Never
+infer a closing line, predictive hit probability or positive expected value
+from these observations. No paid historical Odds API endpoint is used. New
+history begins with the next actual quote capture; the research-only workbook
+cannot reconstruct historical prices. Research-only runs read the archive
+without requesting odds. Explicit CSV imports are labeled user-supplied and
+are not used for automatic threshold anchors.
+```sh
+python market_history.py template market_import.csv
+python market_history.py import market_import.csv
+python market_history.py export market_export.csv
+```
+The watchlist surfaces documented recent workload growth, one-game breakouts,
+named current reporting (review cues, not confirmation), and exact fresh
+prices when present. It excludes out/confirmed-rest players and flags
+questionable or uncertain roles. Observed hits versus implied break-even are
+descriptive, not calibrated winning probabilities. Existing verified
+selection eligibility is preserved; prior-event reference lines can inform
+research-only thresholds but never become verified quotes. The paid Gold
+Standard still performs its original fresh web research and retains the NFL
+sections, including sneaky props. College outcome grading is not yet enabled
+in the existing NFL-specific results trackers; both sports have the shared
+market archive.
+
+For standalone testing:
+```sh
+python -m unittest discover -s tests -q
+(cd paid_engine && python -m unittest discover -s tests -q)
+```

@@ -14,3 +14,7 @@ NFL_Research_History.xlsx
 CFB_Matchups.xlsx
 College_Football.log
 college_analysis_cache/
+
+analysis_cache/
+paid_engine/college_paid_cache/
+paid_engine/CFB_Matchups_Paid.xlsx

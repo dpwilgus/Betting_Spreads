@@ -2545,6 +2545,14 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         user_prefix = user_prefix.replace("NFL-wide", "college-wide").replace("Prioritize dated Adam Schefter ESPN reports.", "Prioritize dated college team and playoff availability reports.")
         user_prefix += " College neutral-site and postseason context matters. Use only current college team identities; do not apply NFL rankings or injury rules. No game-day availability presumed."
 
+    if research.get("market_history_summary") or research.get("role_value_watch"):
+        user_prefix += (" Compare the break-even implied by exact supplied live American prices with your evidence-based estimate; "
+                        "highest TD likelihood is not automatically best value. Investigate emerging workload/role changes and exact prices for alternatives. "
+                        "Historical observations and saved prices are not fresh quotes or calibrated predictions; never assert positive EV from small samples. "
+                        "The compact watch data below is conditional: " +
+                        json.dumps([{"player":r["player"],"market":r["market"],"role":r["role"],"news":r["news"][:120]}
+                                    for r in research.get("role_value_watch",[])[:4]],separators=(",",":")) +
+                        " Saved history, not live: " + json.dumps(research.get("market_history_summary",[])[:3],separators=(",",":")))
     prompt_metadata: dict[str, tuple[bool, bool, int]] = {}
 
     def prompts_for_provider(provider_name: str) -> tuple[str, str]:

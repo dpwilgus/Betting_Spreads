@@ -277,4 +277,4 @@ def collect_college_research(game):
     return {"sport": "college", "research_text": "\n\n".join(sections), "sources": sources,
             "rosters": rosters, "selected_player_candidates": candidates, "injury_statuses": statuses,
             "team_statistics": stats, "team_recent_results": results, "game_info": game_info,
-            "college_data_gaps": gaps, "news_evidence_text": json.dumps(news, ensure_ascii=False)}
+            "college_data_gaps": gaps, "role_news": news, "news_evidence_text": json.dumps(news, ensure_ascii=False)}

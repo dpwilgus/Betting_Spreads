@@ -1355,12 +1355,14 @@ def _collect_independent_news(team_names: list[str], max_items: int = 8) -> tupl
         return [], []
     search_terms = [
         f"({query}) NFL injury practice report starters",
+        f"({query}) NFL replacement starter snaps targets role suspension absence",
         f"({query}) NFL offensive coordinator player usage matchup",
     ]
     articles: list[dict[str, str]] = []
     sources: list[dict[str, str]] = []
     seen_urls: set[str] = set()
     for term in search_terms:
+        before = len(articles)
         url = "https://news.google.com/rss/search?q=" + urllib.parse.quote(term + " when:7d") + "&hl=en-US&gl=US&ceid=US:en"
         try:
             request = urllib.request.Request(url, headers=HEADERS)
@@ -1384,6 +1386,8 @@ def _collect_independent_news(team_names: list[str], max_items: int = 8) -> tupl
                 sources.append({"title": title[:180], "url": link})
                 if len(articles) >= max_items:
                     return articles, sources
+                if len(articles)-before >= max(1,max_items//len(search_terms)):
+                    break
         except Exception:
             continue
     return articles, sources
@@ -2207,6 +2211,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     return {
         "research_text": "\n\n".join(sections),
         "news_evidence_text": "\n\n".join(news_sections),
+        "role_news": [a for values in news_articles_by_team.values() for a in values] + relevant_schefter + independent_articles,
         "starter_rest_context": starter_rest_context,
         "sources": unique,
         "rosters": rosters,

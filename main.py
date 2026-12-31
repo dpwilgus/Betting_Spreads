@@ -36,6 +36,9 @@ from sportsbook_odds import (
 )
 from game_selector import select_games_gui, select_sport_gui
 from college_football import fetch_college_games, collect_college_research
+from market_history import workbook_sheet as market_history_sheet
+from market_value import prepare_context, attach_output, add_sheet as value_watch_sheet
+from ai_analysis import _research_player_usage
 
 ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
 HEADERS = {"User-Agent": "Betting-Spreads/2.0 (NFL matchup analysis exporter)"}
@@ -1086,6 +1089,8 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     if history is not None:
         _write_history_sheet(workbook, history)
     _write_best_overall_sheet(workbook, games, analyses)
+    market_history_sheet(workbook, games, analyses)
+    value_watch_sheet(workbook, games, analyses)
     workbook.save(output)
     return output
 
@@ -1341,6 +1346,10 @@ def main() -> int:
     log_path = application_directory() / "Betting_Spreads.log"
     try:
         command_args = list(sys.argv[1:])
+        if (not command_args or command_args == ["--gui"]) and not getattr(sys, "frozen", False):
+            from unified_gui import launch
+            launch()
+            return 0
         college = False
         day = None
         cfp_only = "--cfp-only" in command_args
@@ -1399,6 +1408,14 @@ def main() -> int:
             games, season, week = extract_games(data)
             games = filter_sunday_games(games, "--sunday-only" in command_args)
         games = filter_requested_matchup(games, command_args)
+        if "--event-ids" in command_args:
+            from unified_plan import filter_event_ids, pregame_event
+            index = command_args.index("--event-ids")
+            if index + 1 >= len(command_args):
+                raise ValueError("--event-ids requires a comma-separated selection.")
+            games = filter_event_ids(games, command_args[index+1])
+            if any(not pregame_event(g) for g in games):
+                raise ValueError("A selected event is no longer pregame; refresh the selection.")
         if not sys.argv[1:] or not any(flag in sys.argv[1:] for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api', '--date', '--cfp-only')):
             games = select_games_gui(games)
         use_odds_api = "--no-odds-api" not in command_args
@@ -1473,7 +1490,7 @@ def main() -> int:
                                 research["research_text"] += f"\n\nTHE ODDS API UNAVAILABLE: {odds_exc}. Do not claim sportsbook quotes are verified."
                             if no_ai:
                                 research["ai_enabled"] = False
-                            analysis = analyze_game(game, research)
+                            analysis = analyze_game(game, prepare_context(game, research, _research_player_usage(research.get("research_text", ""))))
                     else:
                         research = collect_college_research(game) if college else collect_game_research(game)
                         try:
@@ -1485,8 +1502,9 @@ def main() -> int:
                             research["research_text"] += f"\n\nTHE ODDS API UNAVAILABLE: {odds_exc}. Do not claim sportsbook quotes are verified."
                         if no_ai:
                             research["ai_enabled"] = False
-                        analysis = analyze_game(game, research)
+                        analysis = analyze_game(game, prepare_context(game, research, _research_player_usage(research.get("research_text", ""))))
                     if research:
+                        attach_output(analysis, research)
                         analysis["statistical_game_analysis"] = build_statistical_game_analysis(
                             game, research
                         )
