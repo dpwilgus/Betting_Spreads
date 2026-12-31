@@ -2353,10 +2353,6 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         provider_results, offered, facts, prop_pool, td_pool, research, weather, validate_prop)
     for item in picks + scorers:
         annotate_rest(item)
-        if college:
-            if item.get("availability") == "No injury designation found":
-                item["availability"] = "College game-day status unconfirmed"
-                item["availability_evidence"] = "ESPN college roster and documented usage; recheck official game-day availability."
     # Save the same deterministic baseline used for comparison, before the
     # model made any selection. This does not require a separate API run.
     baseline_picks, baseline_scorers, _ = reconcile(
@@ -2413,6 +2409,13 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
                         "confidence": 6, "conditions": "Recheck final game-day status."})
         if len(impacts) == 5:
             break
+    if college:
+        # Reconciliation and contingency validation can refresh availability
+        # designations. Label unconfirmed college status after those checks.
+        for item in picks + scorers + baseline_picks + baseline_scorers:
+            if item.get("availability") == "No injury designation found":
+                item["availability"] = "College game-day status unconfirmed"
+                item["availability_evidence"] = "ESPN college roster and documented usage; recheck official game-day availability."
     used = [name for _, name in provider_results]
     return {
         "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
@@ -2461,7 +2464,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         research = {**research, "verified_player_prop_markets": quotes}
         if not quotes:
             data = _analyze_research_only(game, {**research, "ai_enabled": False})
-            data["data_gaps"] = ["Odds API was enabled, but no eligible college player quotes were returned; separate historical ideas are unverified."] + data["data_gaps"][1:]
+            data["data_gaps"] = ["Odds API was enabled, but no eligible college player quotes were returned; separate historical ideas are unverified."] + [gap for gap in data["data_gaps"] if not gap.startswith("RESEARCH-ONLY MODE: sportsbook odds not requested")]
             for item in data["research_based_picks"] + data["research_based_touchdown_scorers"]:
                 item["market_line"] = "NOT VERIFIED — no eligible sportsbook quote received"
             data["odds_api_status"] = research.get("odds_api_status", "No eligible quotes")

@@ -126,6 +126,7 @@ class CollegeAnalysisTests(unittest.TestCase):
         self.assertTrue(all(not item["market_quote_verified"] for item in result["research_based_picks"]))
         self.assertIn("receptions (targets unavailable)", result["research_based_touchdown_scorers"][0]["rationale"])
         self.assertIn("Neutral-site", result["summary"])
+        self.assertEqual(result["research_based_picks"][0]["availability"], "College game-day status unconfirmed")
         with tempfile.TemporaryDirectory() as tmp, patch.object(main, "application_directory", return_value=Path(tmp)):
             path = main.write_workbook([game], [result], 2026, "2027-01-01")
             book = load_workbook(path)
@@ -144,6 +145,8 @@ class CollegeAnalysisTests(unittest.TestCase):
         self.assertEqual(len(result["research_based_picks"]), 5)
         self.assertIn("no eligible sportsbook quote received", result["research_based_picks"][0]["market_line"])
         self.assertIn("Odds API was enabled", result["data_gaps"][0])
+        self.assertTrue(any("opt-outs" in g for g in result["data_gaps"]))
+        self.assertFalse(any("sportsbook odds not requested" in g for g in result["data_gaps"]))
 
 
 if __name__ == "__main__":

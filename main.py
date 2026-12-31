@@ -448,7 +448,9 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     ]
     if not scorers:
         sheet.merge_cells(start_row=td_start + 2, start_column=1, end_row=td_start + 2, end_column=11)
-        sheet.cell(td_start + 2, 1, "No touchdown scorer met the evidence threshold.")
+        sheet.cell(td_start + 2, 1, ("No verified sportsbook touchdown quote; see separate research candidates below."
+                   if game.get("sport") == "college" and analysis.get("research_based_touchdown_scorers")
+                   else "No touchdown scorer met the evidence threshold."))
     for row_num, scorer in enumerate(scorers, td_start + 2):
         values = [
             scorer.get("rank", row_num - td_start - 1), scorer.get("player", ""),
@@ -489,7 +491,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             scorer.get("rank", row_num - research_td_start - 1), scorer.get("player", ""),
             scorer.get("team", ""), scorer.get("availability", "Not confirmed"),
             scorer.get("availability_evidence", "No current evidence supplied"),
-            "NOT VERIFIED — no sportsbook quote requested",
+            scorer.get("market_line") or "NOT VERIFIED — no sportsbook quote requested",
             scorer.get("average_per_game", "Not available"),
             (f"{scorer['historical_hits']}/{scorer['historical_sample']} recent (not a prediction)"
              if scorer.get("historical_hits") is not None and scorer.get("historical_sample")
