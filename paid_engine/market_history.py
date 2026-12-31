@@ -71,6 +71,29 @@ def decimal_price(price):
 def fmt_price(price):
     return f"{price:+d}" if isinstance(price, int) else ""
 
+def threshold_parts(value):
+    """Parse a numeric Over/Under research threshold, not an odds quote."""
+    match=re.match(r"^\s*(over|under)\s+([0-9]+(?:\.[0-9]+)?)\b",str(value or ""),re.I)
+    if not match:return None
+    side,point=match.group(1).casefold(),numeric(match.group(2))
+    return (side,point) if point is not None else None
+
+def line_eligible(model_threshold, sportsbook_point):
+    """Line-only screen: a worse line invalidates the original suggestion."""
+    parsed=threshold_parts(model_threshold)
+    point=numeric(sportsbook_point)
+    if parsed is None or point is None:return None
+    side,threshold=parsed
+    return point<=threshold if side=="over" else point>=threshold
+
+def line_rule(model_threshold):
+    parsed=threshold_parts(model_threshold)
+    if not parsed:return ""
+    side,point=parsed
+    if side=="over":
+        return f"Over only if book line is {point:g} or LOWER; higher line = pass."
+    return f"Under only if book line is {point:g} or HIGHER; lower line = pass."
+
 def _safe_url(value):
     url = str(value or "")
     try:

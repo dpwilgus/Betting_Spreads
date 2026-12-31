@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+from statistics import median
 from typing import Any
 
 
@@ -217,10 +218,11 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
             for market in markets:
                 observations = [q for q in research.get("market_history_rows", [])
                     if q.get("team")==team and q.get("player_key")==key and q.get("market")==market
-                    and q.get("origin")=="odds_api" and q.get("event_id")!=str(research.get("market_event_id"))
+                    and q.get("origin")=="odds_api"
                     and number(q.get("point")) is not None]
-                latest = max(observations,key=lambda q:q["observed_at"],default=None)
-                if latest: anchors[market] = latest
+                latest = max(observations,key=lambda q:(q.get("event_id")==str(research.get("market_event_id")),q["observed_at"]),default=None)
+                if latest:
+                    anchors[market] = {**latest, "same_event":latest.get("event_id")==str(research.get("market_event_id"))}
             watches = [w for w in research.get("role_value_watch",[]) if w.get("team")==team and name_key(w.get("player"))==key]
             rows.append({
                 "team": team, "player": player, "position": position,
@@ -246,7 +248,42 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
     return balanced
 
 
-def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) -> list[dict]:
+def model_reference(row,market):
+    """Preselect an archived reference or cautiously blend season and recent form.
+    This is a model center, not a forecast sportsbook line or prediction.
+    """
+    average,recent=row["markets"][market]
+    anchor=row.get("market_anchors",{}).get(market)
+    original=math.floor(average)+.5
+    # Use a single independently observed reference, never shop for the line
+    # that gives the most historical hits. Same-event saved lines outrank
+    # previous events, but still require a reasonable current role/stat range.
+    if anchor:
+        point=number(anchor.get("point"))
+        if point is not None and point > 0 and point % 1 == .5 and abs(point-original)<=max(2.,average*.35):
+            label="Saved same-event sportsbook reference (not live)" if anchor.get("same_event") else "Archived prior-event reference (not current)"
+            return point,label
+    # Mean alone is vulnerable to skew. Limit the median adjustment to 15%
+    # of season usage, and avoid unstable adjustment in very small seasons.
+    if len(recent)>=3 and row.get("games",0)>=5:
+        adjustment=max(-average*.15,min(average*.15,(median(recent)-average)*.25))
+        return max(.5,math.floor(max(0.,average+adjustment))+.5),"Season + recent median model reference (not sportsbook)"
+    return original,"Season-average model reference (not sportsbook)"
+
+def direction_supported(side, threshold, recent):
+    """Reject strong mean/median conflicts rather than selecting an easy side.
+    A modest conflict is allowed (outliers exist), but cannot outrank agreement.
+    """
+    if len(recent)<3:return False
+    mean=sum(recent)/len(recent)
+    sign=1 if side=="Over" else -1
+    return sign*(mean-threshold)>=-max(1.,threshold*.15)
+
+def direction_agrees(side,threshold,recent):
+    mean=sum(recent)/len(recent)
+    return mean>threshold if side=="Over" else mean<threshold
+
+def historical_picks(rows: list[dict], existing: list[dict], target: int = 5) -> list[dict]:
     """Fill missing slots using observed recent results, NOT a predicted hit probability.
 
     Use a half-point near the season average, rather than lowering a line until
@@ -263,31 +300,25 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
         for market, (average, recent) in row["markets"].items():
             # Select one supported market per player; workload markets are
             # secondary choices when recent outcomes support the threshold.
-            threshold = math.floor(average) + 0.5
-            anchor = row.get("market_anchors",{}).get(market)
-            anchored = False
-            if anchor:
-                prior = number(anchor.get("point"))
-                if prior is not None and prior > 0 and prior % 1 == .5 and abs(prior-threshold) <= max(2,average*.25):
-                    above = sum(v>prior for v in recent)
-                    # Use a preselected anchor if defensible, not line shopping.
-                    if max(above,len(recent)-above) >= 2:
-                        threshold,anchored = prior,True
+            threshold,basis=model_reference(row,market)
+            anchored=bool(row.get("market_anchors",{}).get(market)) and "reference" in basis and ("Saved same-event" in basis or "Archived prior" in basis)
             if threshold <= 0 or any(value < 0 for value in recent) and market == "player_receptions":
                 continue
             over = sum(value > threshold for value in recent)
             side, hits = ("Over", over) if over >= 2 else ("Under", 3 - over)
             recent_average = sum(recent) / 3
+            if not direction_supported(side,threshold,recent):
+                continue
             # Keep the same usage plausibility checks as model props; avoid
             # extreme thresholds in low-volume, discretized markets.
             if side == "Over" and threshold > 1.10 * max(average, recent_average, 0.1):
                 continue
             if side == "Under" and threshold < 0.70 * min(average, recent_average):
                 continue
-            choices.append((hits, market, side, threshold, average, recent_average, recent, anchored))
+            choices.append((hits, market, side, threshold, average, recent_average, recent, anchored,basis))
         if not choices:
             continue
-        hits, market, side, threshold, average, recent_average, recent, anchored = max(choices, key=lambda c: (c[0], c[7], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
+        hits, market, side, threshold, average, recent_average, recent, anchored,basis = max(choices, key=lambda c: (c[0], direction_agrees(c[2],c[3],c[6]), c[7], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
         label = MARKETS[market][0]
         result.append({
             "market_type": "Player Prop", "player_or_team": row["player"],
@@ -300,11 +331,12 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
             "statistical_rationale": (
                 f"ESPN: {average:.1f} season / {recent_average:.1f} last 3; "
                 f"recent results {', '.join(f'{v:g}' for v in recent)}; "
-                f"{hits}/3 on this side of the {'archived prior-event reference line (not live)' if anchored else 'season-average model threshold'}."
+                f"{hits}/3 on this side of the reference: {basis}."
             ),
             "risk_factors": "Small historical sample; no calibrated probability, matchup adjustment or live price.",
             "research_source": row["source"], "research_origin": "historical_fallback",
-            "threshold_basis": "Archived prior-event line (not current)" if anchored else "Season-average model threshold",
+            "threshold_basis": basis, "direction_mean_agrees":direction_agrees(side,threshold,recent),
+            "line_reference":row.get("market_anchors",{}).get(market) if anchored else None,
             "average_per_game": f"{label.capitalize()}: {average:.1f} season / {recent_average:.1f} last 3",
         })
         used.add(name_key(row["player"]))

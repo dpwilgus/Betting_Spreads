@@ -356,7 +356,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             sheet.cell(row, 1, line).alignment = Alignment(wrap_text=True, vertical="top")
             sheet.row_dimensions[row].height = 42
 
-    source_row = sheet.max_row + 2
+    from market_value import write_matchup_watch
+    source_row = write_matchup_watch(sheet, sheet.max_row + 2, analysis, 10)
     sheet.cell(source_row, 1, "RESEARCH SOURCES")
     sheet.cell(source_row, 1).font = white_bold
     sheet.cell(source_row, 1).fill = navy

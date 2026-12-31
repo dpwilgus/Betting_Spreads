@@ -33,17 +33,17 @@ class MatchupFilterTests(unittest.TestCase):
             "touchdown_scorers": [],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 25,
+            "analysis_version": 26,
             "ai_provider": "groq",
         }
         self.assertFalse(_cached_analysis_is_complete(cached))
 
     def _valid_cached_analysis(self):
         return {
-            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(3)],
+            "picks": [{"market_type": "Player Prop", "market_line": "Over 50.5", "market_source": "https://the-odds-api.com/", "market_quote_verified": True} for _ in range(5)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [], "player_research_summary": [],
-            "analysis_version": 25, "analysis_quality_status": "COMPLETE",
+            "analysis_version": 26, "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {}, "ai_provider": "gemini",
         }
 
@@ -128,18 +128,18 @@ class MatchupFilterTests(unittest.TestCase):
         cached["ai_provider"] = ""
         self.assertFalse(_cached_analysis_is_complete(cached))
 
-    def test_cache_requires_three_verified_picks_and_complete_quality_status(self):
+    def test_cache_requires_five_verified_picks_and_complete_quality_status(self):
         pick = {
             "market_type": "Player Prop", "market_line": "Over 50.5",
             "market_source": "https://the-odds-api.com/",
             "market_quote_verified": True,
         }
         cached = {
-            "picks": [dict(pick) for _ in range(2)],
+            "picks": [dict(pick) for _ in range(4)],
             "touchdown_scorers": [{"market_line": "Anytime TD Yes (+250)", "market_source": "https://the-odds-api.com/"} for _ in range(3)],
             "injury_impact": [],
             "player_research_summary": [],
-            "analysis_version": 25,
+            "analysis_version": 26,
             "analysis_quality_status": "COMPLETE",
             "statistical_game_analysis": {},
             "ai_provider": "gemini",

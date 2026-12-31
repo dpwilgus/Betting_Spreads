@@ -16,8 +16,8 @@ class ResearchMatchupEvidenceTests(unittest.TestCase):
                            "scoring_categories": ["receivingTouchdowns"]}}
 
     def test_alternate_threshold_requires_halfpoint_near_baseline_and_no_easier_line(self):
-        self.assertIsNotNone(_new_prop(self.row, "rey", "O", 62.5))
-        for line in (20.5, 59.5, 90.5, 61, True, float("nan"), 10**1000, "60.5"):
+        self.assertIsNotNone(_new_prop(self.row, "rey", "O", 65.5))
+        for line in (20.5, 62.5, 90.5, 61, True, float("nan"), 10**1000, "60.5"):
             with self.subTest(line=str(line)[:50]):
                 self.assertIsNone(_new_prop(self.row, "rey", "O", line))
         self.assertIsNone(_new_prop(self.row, "rec", "U", 5.5))

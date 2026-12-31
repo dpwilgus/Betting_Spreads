@@ -496,7 +496,11 @@ def analyze_game(
     _safe_usage_print(analysis["api_usage"])
     analysis["sources"] = sources
     # Exact anytime TD quotes can be shown separately without relying on model price text.
-    from market_history import key, break_even, fmt_price
+    from market_history import key, break_even, fmt_price, line_rule
+    for pick in [p for field in ("picks","sneaky_props") for p in analysis.get(field,[])]:
+        rule=line_rule(pick.get("play_threshold"))
+        if rule:
+            pick["risk_factors"] = str(pick.get("risk_factors") or "") + " " + rule + " Compare exact market and price."
     for scorer in analysis.get("touchdown_scorers", []):
         matches = [q for q in fresh if q["market"] == "player_anytime_td" and q["side"] == "yes"
                    and key(q["player"]) == key(scorer.get("player")) and key(q["team"]) == key(scorer.get("team"))]

@@ -6,7 +6,7 @@ from unittest.mock import patch
 from openpyxl import Workbook
 import market_history as history
 import market_value as value
-from unified_plan import filter_event_ids, estimate_cost
+from unified_plan import filter_event_ids, estimate_cost, pregame_event
 
 NOW=datetime(2026,12,31,12,tzinfo=timezone.utc)
 GAME={"sport":"nfl","event_id":"101","event_start_utc":(NOW+timedelta(days=1)).isoformat(),"Away Team":"Away","Home Team":"Home"}
@@ -68,6 +68,9 @@ class MarketHistoryTests(unittest.TestCase):
             history.workbook_sheet(wb,[GAME],[research]);value.add_sheet(wb,[GAME],[research])
             self.assertIn("Sportsbook History",wb.sheetnames)
             self.assertIn("Role & Value Watch",wb.sheetnames)
+            next_row = value.write_matchup_watch(wb.active, 3, research, 11)
+            self.assertGreater(next_row, 5)
+            self.assertIn("EMERGING ROLE", wb.active["A3"].value)
     def test_fresh_price_exact_and_questionable_or_out(self):
         research,usage=fixture()
         r=row("101",None,"player_anytime_td","yes",350,offset=1)
@@ -91,4 +94,36 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(estimate_cost(3,1.5,paid=False)[0],0)
         with self.assertRaises(ValueError):estimate_cost(17,1.5)
 
+    def test_pregame_and_usage_ledger_estimate(self):
+        import json
+        self.assertTrue(pregame_event({**GAME,"Game Status":"Scheduled"},NOW))
+        self.assertFalse(pregame_event({**GAME,"Game Status":"Final"},NOW))
+        self.assertFalse(pregame_event({**GAME,"Game Status":"Scheduled","event_start_utc":NOW.isoformat()},NOW))
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"usage.jsonl"
+            path.write_text(json.dumps({"model":"example","response_status":"completed","input_tokens":10000,"output_tokens":2000,"web_search_call_items":5})+"\n")
+            cost,basis=estimate_cost(2,1.5,ledger=path,model="example",rates=(1,5,10))
+            self.assertAlmostEqual(cost,.14)
+            self.assertIn("median",basis)
+
 if __name__=="__main__":unittest.main()
+
+class ThresholdTests(unittest.TestCase):
+    def test_line_direction_is_never_reversed(self):
+        self.assertTrue(history.line_eligible("Under 60.5",65.5))
+        self.assertFalse(history.line_eligible("Under 60.5",55.5))
+        self.assertTrue(history.line_eligible("Over 60.5",55.5))
+        self.assertFalse(history.line_eligible("Over 60.5",65.5))
+        self.assertTrue(history.line_eligible("Under 60.5",60.5))
+        self.assertIn("HIGHER",history.line_rule("Under 60.5"))
+        self.assertIn("LOWER",history.line_rule("Over 60.5"))
+    def test_reference_chosen_before_outcome_and_saved_lines_labeled(self):
+        from research_props import model_reference,direction_supported
+        market="player_reception_yds"
+        r={"games":12,"markets":{market:(60,[70,73,76])}}
+        self.assertEqual(model_reference(r,market)[0],63.5)
+        r["market_anchors"]={market:{"point":"65.5","same_event":True}}
+        point,basis=model_reference(r,market)
+        self.assertEqual(point,65.5)
+        self.assertIn("not live",basis)
+        self.assertFalse(direction_supported("Under",60.5,[40,41,180]))
