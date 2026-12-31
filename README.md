@@ -171,3 +171,15 @@ flags different weekly-research requirements. Actual API billing may differ.
 Keep the context mode experimental until a live pregame A/B comparison
 confirms adequate prop, source and market quality. There is no automatic
 model downgrade or reduced search budget.
+
+## Value-aware context
+The existing paid NFL model and output contract remain intact. The local
+market archive is shared at ~/.betting_spreads/market_history.sqlite3.
+Historical observations are not current odds. The paid prompt also evaluates
+named, dated role changes and compares fresh prices with break-even
+probability where available. The integrated football launcher can supply
+independent role and quote context via --slate-file and limits paid attempts
+to the selected games. Direct NFL CLI usage remains supported; without the
+launcher, the paid engine reads previously archived quotes but makes no
+dedicated Odds API requests. College paid context is experimental and uses
+college-specific evidence; the NFL results grader is not applied to college.

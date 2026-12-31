@@ -13,3 +13,6 @@ NFL_Paid_Research_History.xlsx
 paid_research_history.sqlite3*
 analysis_cache/
 weekly_research_cache/
+
+college_paid_cache/
+CFB_Matchups_Paid.xlsx
