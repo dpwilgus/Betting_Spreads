@@ -563,7 +563,10 @@ def fetch_event_quotes(
     global _BALANCE_REQUIRES_REFRESH
     if not get_api_key():
         return {"quotes": [], "status": "no_api_key", "usage": {}}
+    sport_key = "americanfootball_ncaaf" if game.get("sport") == "college" else SPORT_KEY
     cache_key = _event_cache_key(str(game.get("event_id") or ""), markets)
+    if sport_key != SPORT_KEY:
+        cache_key = sport_key + "|" + cache_key
     cached = None if refresh else _load_fresh_cache(cache_key)
     if cached:
         return {**cached, "status": "cached"}
@@ -594,7 +597,7 @@ def fetch_event_quotes(
         }
 
     events, event_headers = _request_json(
-        f"/sports/{SPORT_KEY}/events",
+        f"/sports/{sport_key}/events",
         {"dateFormat": "iso"},
     )
     # Use the newest quota observation before paid market discovery.
@@ -624,7 +627,7 @@ def fetch_event_quotes(
     discovery_headers: dict[str, str] = {}
     try:
         available_payload, discovery_headers = _request_json(
-            f"/sports/{SPORT_KEY}/events/{event_id}/markets",
+            f"/sports/{sport_key}/events/{event_id}/markets",
             {"regions": "us", "dateFormat": "iso"},
         )
         try:
@@ -640,6 +643,10 @@ def fetch_event_quotes(
                 "message": _ODDS_API_QUOTA_EXHAUSTED_REASON,
                 "usage": {"requests_remaining": _LAST_KNOWN_REMAINING_CREDITS},
             }
+        if sport_key != SPORT_KEY:
+            return {"quotes": [], "status": "market_discovery_unavailable",
+                    "message": "College markets could not be established; no speculative odds request made.",
+                    "usage": {"requests_remaining": _LAST_KNOWN_REMAINING_CREDITS}}
         # Preserve the original request path if market discovery is temporarily
         # unavailable, but make the fallback explicit in the returned status.
         available = set(markets)
@@ -707,7 +714,7 @@ def fetch_event_quotes(
         "dateFormat": "iso",
     }
     payload, headers = _request_json(
-        f"/sports/{SPORT_KEY}/events/{event_id}/odds",
+        f"/sports/{sport_key}/events/{event_id}/odds",
         params,
     )
     retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")

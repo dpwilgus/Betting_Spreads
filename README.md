@@ -209,3 +209,37 @@ python main.py --history-only
 ```
 
 This exports `NFL_Research_History.xlsx` without changing the weekly workbook or calling AI or the Odds API, and prints weekly hit/miss/pending/unresolved counts. Incomplete final-stat responses are retried on later runs; an event is graded atomically rather than partially committed on a parsing error. Only final, attributable statistics are graded. A hit/miss is performance against the frozen research threshold, not actual sportsbook settlement or profit. Anytime TD tracking uses own rushing and receiving touchdowns (not passing or return TDs). Explicit inactive/DNP entries are void; missing or incomplete evidence remains unresolved, and conditional normal-workload picks require review. Hit rate excludes pushes, voids, conditional reviews, pending and unresolved entries. Automatic statistical weighting is intentionally deferred until sufficient out-of-sample results are collected; do not optimize on the same games used to measure performance.
+
+
+### College football (experimental)
+
+The College football option is separate from NFL and limits each run to 16
+games with at least one ESPN-ranked Top 25 team. CFP games and matchups with
+two ranked teams receive selection priority before kickoff ordering. All dates
+are Eastern. Use the sport and date controls in the GUI, or:
+
+```bash
+# Jan 1, 2027 CFP quarterfinals, zero Odds API requests
+python main.py --no-gui --sport college --date 2027-01-01 --cfp-only --no-odds-api
+# Completely API-key-free research, not using AI or Odds API
+python main.py --no-gui --sport college --date 2027-01-01 --cfp-only --no-odds-api --no-ai
+# Verified odds mode when credits are available
+python main.py --no-gui --sport college --date 2027-01-01 --cfp-only
+```
+
+Omit `--cfp-only` for all ranked games on the date, or omit `--date` for the
+next seven Eastern calendar days. `--matchup` can further narrow the selection.
+The spreadsheet is `CFB_Matchups.xlsx`, with a separate log and cache.
+College mode targets five distinct player props and three anytime TD candidates
+where evidence supports them. The same compact AI option menu, historical
+fallback, weather and game-level analysis power research mode. Season averages
+are computed from completed current-team game log rows including earlier
+postseason rounds; receptions are a documented workload proxy when targets are
+missing. Roster membership is not game-day availability; check opt-outs,
+transfers, and injuries before considering any market. No NFL late-season
+logic or history grader runs on college games. College historical grading and
+cache reuse are not yet implemented.
+
+The Odds API uses `americanfootball_ncaaf` and discovers available markets before
+requesting them, protecting the same account reserve as NFL. Availability varies
+by event and sportsbook; no missing quote is classified as verified.

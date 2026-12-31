@@ -41,7 +41,7 @@ def _stats(usage: dict, key: str) -> tuple[float, list[float]] | None:
     return round(total / games, 2), values
 
 
-def _touchdown_profile(usage: dict, position: str) -> dict | None:
+def _touchdown_profile(usage: dict, position: str, college: bool = False) -> dict | None:
     """Observed own offensive touchdowns and workload, not passing TDs or red-zone guesses."""
     games = number(usage.get("games_available"))
     if games is None or games < 3:
@@ -58,6 +58,11 @@ def _touchdown_profile(usage: dict, position: str) -> dict | None:
         scoring_keys, opportunity_keys, minimum, high_volume = ("receivingTouchdowns", "rushingTouchdowns"), ("receivingTargets", "rushingAttempts"), 2.5, 6
     else:
         return None
+
+    if college and "receivingTargets" not in season:
+        opportunity_keys = tuple("receptions" if k == "receivingTargets" else k for k in opportunity_keys)
+        if position in {"WR", "TE"}:
+            minimum, high_volume = 2, 4
 
     def valid_stat(stats, key):
         value = number(stats.get(key))
@@ -123,6 +128,7 @@ def _touchdown_profile(usage: dict, position: str) -> dict | None:
 def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str]) -> list[dict]:
     """Select sourced current candidates with meaningful season and recent usage."""
     from late_season import confirmed_rest, rest_risk
+    college = research.get("sport") == "college"
     rest_context = research.get("starter_rest_context") or []
     sources = {}
     for source in research.get("sources") or []:
@@ -167,39 +173,46 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 # The collector records the ordered depth chart separately.
                 if not starter:
                     starter = chart.get(team)
-                if not starter or name_key(starter) != key:
+                if (not starter or name_key(starter) != key) and not (college and candidate.get("college_qb_leader")):
                     continue
             markets = {}
+            workload_keys = {}
+            workload_minima = {}
             for market, (_, stat, workload, minimum, positions) in MARKETS.items():
                 if position not in positions:
                     continue
                 values = _stats(usage, stat)
+                if college and workload == "receivingTargets" and workload not in (usage.get("season") or {}):
+                    workload, minimum = "receptions", 2
                 volume = _stats(usage, workload)
                 if not values or not volume or min(volume[0], sum(volume[1]) / 3) < minimum:
                     continue
                 if values[0] <= 0:
                     continue
                 markets[market] = values
+                workload_keys[market] = workload
+                workload_minima[workload] = minimum
             # Retain TD-specific usage even when no yardage market qualifies.
             # Missing TD values are not silently converted to zero.
-            td = _touchdown_profile(usage, position)
+            td = _touchdown_profile(usage, position, college=college)
             if not markets and not td:
                 continue
             workload_stats = {}
             for market in markets:
-                workload = MARKETS[market][2]
+                workload = workload_keys[market]
                 workload_stats[workload] = _stats(usage, workload)
             rows.append({
                 "team": team, "player": player, "position": position,
                 "games": usage["games_available"], "availability": "; ".join(labels) or "No designation found; not confirmed active",
-                "markets": markets, "workload": workload_stats, "td": td,
+                "markets": markets, "workload": workload_stats, "workload_keys": workload_keys,
+                "workload_minima": workload_minima, "td": td, "college": college,
                 "source": sources[key], "rest_risk": rest_risk(rest_context, team, player),
                 "reason": str(candidate.get("research_reason") or "")[:180],
             })
         # Favor established, current workloads and retain deterministic order.
         rows.sort(key=lambda r: (
             not r["rest_risk"],
-            max((min(v[0], sum(v[1]) / 3) / next(m[3] for m in MARKETS.values() if m[2] == stat)
+            max((min(v[0], sum(v[1]) / 3) / r["workload_minima"][stat]
                 for stat, v in r["workload"].items()), default=0), number(r["games"]) or 0
         ), reverse=True)
         grouped.append(rows)
@@ -286,8 +299,7 @@ def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
         recent_rate = sum(profile["recent_values"]) / sample
         category_label = "rushing" if profile["scoring_categories"] == ["rushingTouchdowns"] else (
             "receiving" if profile["scoring_categories"] == ["receivingTouchdowns"] else "rushing + receiving")
-        workload_label = "carries" if profile["opportunity_categories"] == ["rushingAttempts"] else (
-            "targets" if profile["opportunity_categories"] == ["receivingTargets"] else "carries + targets")
+        workload_label = " + ".join({"rushingAttempts": "carries", "receivingTargets": "targets", "receptions": "receptions (targets unavailable)"}.get(k, k) for k in profile["opportunity_categories"])
         scoring_opportunities = profile.get("scoring_opportunities") or {}
         risk = "Observed TDs are not a forecast; scoring variance and goal-line usage unverified." if not scoring_opportunities else (
             "Observed TDs and documented scoring-zone usage are not a forecast; game-day role can differ.")
@@ -303,7 +315,7 @@ def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
             risk = "Questionable: availability unconfirmed. " + risk
         model = {
             "player": row["player"], "team": row["team"], "availability": row["availability"],
-            "availability_evidence": "ESPN sourced current roster and injury report; confirm final game-day status.",
+            "availability_evidence": ("ESPN current roster and game logs; college game-day availability unconfirmed." if row.get("college") else "ESPN sourced current roster and injury report; confirm final game-day status."),
             "estimated_td_probability": None, "historical_hits": hits, "historical_sample": sample,
             "confidence": 4 if total > 0 else 2,
             "average_per_game": f"{rate:.2f} season / {recent_rate:.2f} last {sample} ({category_label} TDs)",

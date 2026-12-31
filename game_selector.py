@@ -20,11 +20,12 @@ def select_games_gui(games: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ) from exc
 
     root = tk.Tk()
-    root.title("Betting Spreads — Choose NFL Games")
+    college = bool(games and games[0].get("sport") == "college")
+    root.title("Betting Spreads — Choose College Games" if college else "Betting Spreads — Choose NFL Games")
     root.geometry("590x650")
     root.minsize(500, 450)
     root.attributes("-topmost", True)
-    mode = tk.StringVar(value="sunday")
+    mode = tk.StringVar(value="all" if college else "sunday")
     selected_vars: list[tuple[dict[str, Any], Any]] = []
 
     tk.Label(root, text="Choose the slate", font=("Arial", 15, "bold")).pack(
@@ -96,7 +97,7 @@ def select_games_gui(games: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for game in subset:
             label = (
                 f"{game.get('Away Team')} at {game.get('Home Team')}\n"
-                f"{game.get('Game Date (ET)', '')}"
+                f"{game.get('Game Date (ET)', '')}" + (f" | ranks {game.get('away_rank') or 'NR'} / {game.get('home_rank') or 'NR'} | {game.get('bowl') or ''}" if college else "")
             )
             value = tk.BooleanVar(value=True)
             tk.Checkbutton(
@@ -134,3 +135,42 @@ def select_games_gui(games: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not result["games"]:
         raise RuntimeError("Game selection was cancelled.")
     return result["games"]
+
+
+
+def select_sport_gui():
+    """Choose sport and API mode before fetching either scoreboard."""
+    import tkinter as tk
+    from tkinter import messagebox
+    from datetime import date
+    root = tk.Tk()
+    root.title("Betting Spreads — Sport and research mode")
+    root.geometry("480x330")
+    sport = tk.StringVar(value="nfl")
+    day = tk.StringVar(value="")
+    cfp = tk.BooleanVar(value=False)
+    odds = tk.BooleanVar(value=False)
+    ai = tk.BooleanVar(value=True)
+    result = []
+    tk.Label(root, text="Choose football league", font=("Arial", 15, "bold")).pack(pady=10)
+    tk.Radiobutton(root, text="NFL", value="nfl", variable=sport).pack(anchor="w", padx=20)
+    tk.Radiobutton(root, text="College football — Top 25 (maximum 16 games)", value="college", variable=sport).pack(anchor="w", padx=20)
+    tk.Label(root, text="College slate date (YYYY-MM-DD; blank = next 7 days)").pack(pady=(12, 0))
+    tk.Entry(root, textvariable=day).pack()
+    tk.Checkbutton(root, text="College Football Playoff only", variable=cfp).pack(anchor="w", padx=20)
+    tk.Checkbutton(root, text="Use Odds API (may consume credits)", variable=odds).pack(anchor="w", padx=20)
+    tk.Checkbutton(root, text="Use AI analysis", variable=ai).pack(anchor="w", padx=20)
+    def submit():
+        try:
+            selected = date.fromisoformat(day.get().strip()) if day.get().strip() and sport.get() == "college" else None
+            if odds.get() and not ai.get():
+                raise ValueError("Verified mode requires AI. Uncheck Odds API for no-AI research.")
+            result.append((sport.get(), selected, cfp.get() if sport.get() == "college" else False, not odds.get(), not ai.get()))
+            root.destroy()
+        except ValueError as exc:
+            messagebox.showerror("Invalid selection", str(exc), parent=root)
+    tk.Button(root, text="Continue", command=submit).pack(pady=12)
+    root.mainloop()
+    if not result:
+        raise RuntimeError("Sport selection was cancelled.")
+    return result[0]
