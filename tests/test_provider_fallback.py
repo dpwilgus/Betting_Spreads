@@ -522,10 +522,11 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertEqual(names, ["Player One", "Player Two"])
 
     def test_research_is_available_without_event_id_or_ai_key(self):
-        result = collect_game_research({
-            "Away Team": "Away", "Home Team": "Home", "Game Date (ET)": "Sunday",
-            "Betting Line": "Unavailable",
-        })
+        with patch("live_research._collect_independent_news", return_value=([], [])):
+            result = collect_game_research({
+                "Away Team": "Away", "Home Team": "Home", "Game Date (ET)": "Sunday",
+                "Betting Line": "Unavailable",
+            })
         self.assertIn("No ESPN event ID", result["research_text"])
         self.assertTrue(result["sources"])
 
