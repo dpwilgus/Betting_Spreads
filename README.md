@@ -44,7 +44,7 @@ You can also configure environment variables before launching:
 - `NVIDIA_API_KEY` (optional; final free-provider fallback)
 - `OPENAI_API_KEY` (optional; paid)
 
-The default free-provider order is Gemini → Groq → OpenRouter → NVIDIA. Providers without a saved key are skipped. OpenAI is excluded from normal rotation so a free run cannot unexpectedly incur OpenAI API charges. To deliberately enable the optional paid provider, set `AI_ALLOW_PAID=1` and include `openai` in `AI_PROVIDER_ORDER`, for example `AI_ALLOW_PAID=1` and `AI_PROVIDER_ORDER=GEMINI,GROQ,OPENROUTER,NVIDIA,OPENAI`. You can override the free-provider order with `AI_PROVIDER_ORDER`, for example `GROQ,OPENROUTER,GEMINI,NVIDIA`. Optional model overrides are `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL`, `NVIDIA_MODEL`, and `OPENAI_MODEL`.
+The default free-provider order is Gemini → Groq → OpenRouter → NVIDIA. Providers without a saved key are skipped. OpenAI is excluded from normal rotation so a free run cannot unexpectedly incur OpenAI API charges. To deliberately enable the optional paid provider, set `AI_ALLOW_PAID=1` and include `openai` in `AI_PROVIDER_ORDER`, for example `AI_ALLOW_PAID=1` and `AI_PROVIDER_ORDER=GEMINI,GROQ,OPENROUTER,NVIDIA,OPENAI`. You can override the free-provider order with `AI_PROVIDER_ORDER`, for example `GROQ,OPENROUTER,GEMINI,NVIDIA`. After a complete verified five-prop/three-TD result, the successful free provider is preferred for the remainder of that run (unless an explicit provider order or ensemble mode is configured). Verified-mode output limits default to 6,000 for Gemini and 3,200 for OpenRouter; compact research retains the smaller 3,500 and 1,400 defaults. Override with `GEMINI_MAX_OUTPUT_TOKENS` or `OPENROUTER_MAX_COMPLETION_TOKENS` within the supported bounds. These are maximum allowances, not guaranteed token usage. Optional model overrides are `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL`, `NVIDIA_MODEL`, and `OPENAI_MODEL`.
 
 ### NVIDIA NIM (experimental fallback)
 
@@ -214,7 +214,7 @@ This exports `NFL_Research_History.xlsx` without changing the weekly workbook or
 ### College football (experimental)
 
 The College football option is separate from NFL and limits each run to 16
-games with at least one ESPN-ranked Top 25 team. CFP games and matchups with
+games, by default with at least one ESPN-ranked Top 25 team. CFP games and matchups with
 two ranked teams receive selection priority before kickoff ordering. All dates
 are Eastern. Use the sport and date controls in the GUI, or:
 
@@ -227,6 +227,7 @@ python main.py --no-gui --sport college --date 2027-01-01 --cfp-only --no-odds-a
 python main.py --no-gui --sport college --date 2027-01-01 --cfp-only
 ```
 
+The GUI's **Top 25 Rankings Only** checkbox is checked by default. Uncheck it to include unranked FBS games (still capped at 16), or pass `--all-college-games` on the CLI.
 Omit `--cfp-only` for all ranked games on the date, or omit `--date` for the
 next seven Eastern calendar days. `--matchup` can further narrow the selection.
 The spreadsheet is `CFB_Matchups.xlsx`, with a separate log and cache.
@@ -252,8 +253,7 @@ python unified_gui.py
 ```
 The wizard chooses free/research or paid Gold Standard, configures keys via the
 OS keychain or environment, lets you check NFL/college football and then the
-specific pregame games. Up to 16 events total; college still requires a Top 25
-team. NBA, college basketball and hockey are future placeholders. Free mode
+specific pregame games. Up to 16 events total; the college Top 25 filter defaults to on. NBA, college basketball and hockey are future placeholders. Free mode
 disables the OpenAI paid fallback. Disabling AI uses the existing deterministic
 no-Odds research engine. Odds API is off by default; enabling it uses the
 existing reserve and quota protections. Loading schedules spends neither AI

@@ -38,7 +38,7 @@ def scoreboard_url(day: date | None = None):
     })
 
 
-def fetch_college_games(day: date | None = None, cfp_only: bool = False):
+def fetch_college_games(day: date | None = None, cfp_only: bool = False, *, top25_only: bool = True):
     from main import extract_games
     start = day or datetime.now(ET).date()
     end = start if day else start + timedelta(days=6)
@@ -70,7 +70,7 @@ def fetch_college_games(day: date | None = None, cfp_only: bool = False):
                 ranks[competitor.get("homeAway")] = rank
         notes = "; ".join(str(n.get("headline") or "") for n in comp.get("notes", []) if isinstance(n, dict))
         cfp = bool(re.search(r"college football playoff|\bCFP\b", notes, re.I))
-        if not ranks or (cfp_only and not cfp):
+        if ((top25_only or cfp_only) and not ranks) or (cfp_only and not cfp):
             continue
         game.update(sport="college", away_rank=ranks.get("away"), home_rank=ranks.get("home"),
                     cfp=cfp, bowl=notes, neutral_site=bool(comp.get("neutralSite")),
@@ -82,7 +82,7 @@ def fetch_college_games(day: date | None = None, cfp_only: bool = False):
                                  min(g["away_rank"] or 99, g["home_rank"] or 99),
                                  g["event_start_utc"], g["event_id"]))
     if not selected:
-        raise ValueError("No ranked college football games found for the requested Eastern date(s).")
+        raise ValueError(f"No {'ranked ' if top25_only or cfp_only else ''}college football games found for the requested Eastern date(s).")
     if len({g["season"] for g in selected}) != 1:
         raise ValueError("Selected college slate spans multiple seasons; specify a date.")
     season = selected[0]["season"]

@@ -71,6 +71,25 @@ class MarketHistoryTests(unittest.TestCase):
             next_row = value.write_matchup_watch(wb.active, 3, research, 11)
             self.assertGreater(next_row, 5)
             self.assertIn("EMERGING ROLE", wb.active["A3"].value)
+    def test_stale_same_event_threshold_is_not_labeled_current(self):
+        research,usage=fixture()
+        r=row("101",40.5,offset=1)
+        r["observed_at"]=r["market_updated_at"]=(NOW-timedelta(minutes=70)).isoformat()
+        q=dict(player=r["player"],market_key=r["market"],side=r["side"],point=r["point"],
+               sportsbook=r["sportsbook"],price=r["price"],retrieved_at=r["observed_at"],
+               market_updated_at=r["market_updated_at"],source_url=r["source_url"])
+        research.update(odds_api_enabled=True,verified_player_prop_markets=[q])
+        watch=next(w for w in value.build_watchlist(GAME,research,usage,[],NOW) if w["market"]=="player_rush_yds")
+        self.assertEqual(watch["price"],"Not verified in this run")
+        self.assertIsNone(watch["break_even"])
+        self.assertIn("Saved same-event line (not current)",str(watch))
+        fresh={**q,"point":41.5,"retrieved_at":(NOW-timedelta(minutes=3)).isoformat(),
+               "market_updated_at":(NOW-timedelta(minutes=3)).isoformat()}
+        research["verified_player_prop_markets"]=[q,fresh]
+        watch=next(w for w in value.build_watchlist(GAME,research,usage,[],NOW) if w["market"]=="player_rush_yds")
+        self.assertIn("Over 41.5",watch["selection"])
+        self.assertIn("Current independent line",str(watch))
+
     def test_fresh_price_exact_and_questionable_or_out(self):
         research,usage=fixture()
         r=row("101",None,"player_anytime_td","yes",350,offset=1)

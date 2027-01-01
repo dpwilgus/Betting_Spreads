@@ -683,6 +683,9 @@ def validate_manifest(manifest):
     games = manifest.get("games")
     if sport not in {"nfl", "college"} or not timestamp or not now-timedelta(hours=2) <= timestamp <= now or not isinstance(games, list) or not 1 <= len(games) <= 16:
         raise ValueError("Invalid or stale selected-slate manifest; no paid requests made.")
+    top25_only = manifest.get("top25_only", True)
+    if not isinstance(top25_only, bool) or (sport != "college" and not top25_only):
+        raise ValueError("Invalid college ranking filter; no paid requests made.")
     ids = set()
     for g in games:
         kickoff = instant(g.get("event_start_utc"))
@@ -691,8 +694,8 @@ def validate_manifest(manifest):
             or kickoff <= now or game_is_no_longer_pregame(g)
             or not g.get("Away Team") or not g.get("Home Team")):
             raise ValueError("Invalid or no-longer-pregame event; no paid requests made.")
-        if sport == "college" and (g.get("scoreboard_state") != "pre" or not any(isinstance(g.get(k),int) and 1<=g[k]<=25 for k in ("away_rank","home_rank"))):
-            raise ValueError("College event must be pregame and include a ranked team.")
+        if sport == "college" and (g.get("scoreboard_state") != "pre" or (top25_only and not any(type(g.get(k)) is int and 1<=g[k]<=25 for k in ("away_rank","home_rank")))):
+            raise ValueError("College event must be pregame and include a ranked team when Top 25 filtering is enabled.")
         ids.add(event)
     return games, manifest["season"], manifest["week"], manifest.get("weekly_slate") or []
 

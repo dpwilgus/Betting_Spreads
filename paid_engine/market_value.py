@@ -94,12 +94,16 @@ def _role_signal(log,field,minimum,cutoff):
             "previous":round(previous,2) if previous is not None else None,"sustained":sustained,"breakout":breakout,
             "label":field,"sample":len(recent),"minimum":minimum}
 
+def _is_current_quote(row, now):
+    observed, updated = instant(row.get("observed_at")), instant(row.get("market_updated_at"))
+    return bool(observed and updated and now-timedelta(minutes=15)<=observed<=now
+                and now-timedelta(minutes=60)<=updated<=now)
+
 def _exact_current(rows,team,player,market,side,point,now):
     expected="" if point is None else f"{point:g}"
     matches=[r for r in rows if r["team"]==team and r["player_key"]==key(player)
              and r["market"]==market and r["side"]==side and r["point"]==expected
-             and now-timedelta(minutes=15)<=instant(r["observed_at"])<=now
-             and now-timedelta(minutes=60)<=instant(r["market_updated_at"])<=now]
+             and _is_current_quote(r,now)]
     return max(matches,key=lambda r:decimal_price(r["price"]),default=None)
 
 def _price_context(history,game,team,player,market,side,point,current):
@@ -176,7 +180,7 @@ def build_watchlist(game,research,usage,history,now=None):
                     matching=[x for x in qrows if x["side"]==side]
                     hist=[x for x in history if x["team"]==team and x["player_key"]==ident and x["market"]==market and x["side"]==side
                           and x["event_id"]!=str(game.get("event_id")) and x["origin"]=="odds_api"]
-                    observed=max(matching,key=lambda x:x["observed_at"],default=None)
+                    observed=max(matching,key=lambda x:(_is_current_quote(x,now),x["observed_at"]),default=None)
                     anchor=max(hist,key=lambda x:x["observed_at"],default=None)
                     if not observed and not anchor:
                         # No quote: a clearly model-defined threshold for growth
@@ -190,7 +194,7 @@ def build_watchlist(game,research,usage,history,now=None):
                     else:
                         point=numeric((observed or anchor)["point"])
                         if point is None: continue
-                        basis="Current independent line" if observed else "Prior-event archived line (not current)"
+                        basis=("Current independent line" if _is_current_quote(observed,now) else "Saved same-event line (not current)") if observed else "Prior-event archived line (not current)"
                     live=_exact_current(current,team,player,market,side,point,now)
                     hits=sum(v>point if side=="over" else v<point for v in values)
                     pushes=sum(v==point for v in values)

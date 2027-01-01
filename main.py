@@ -1367,13 +1367,16 @@ def main() -> int:
         college = False
         day = None
         cfp_only = "--cfp-only" in command_args
+        top25_only = "--all-college-games" not in command_args
+        if cfp_only and not top25_only:
+            raise ValueError("--cfp-only and --all-college-games are mutually exclusive.")
         if "--sport" in command_args:
             index = command_args.index("--sport")
             if index + 1 >= len(command_args) or command_args[index+1] not in {"nfl", "college"}:
                 raise ValueError("Use --sport nfl or --sport college.")
             college = command_args[index+1] == "college"
         elif not command_args:
-            sport, day, cfp_only, no_odds_gui, no_ai_gui = select_sport_gui()
+            sport, day, top25_only, no_odds_gui, no_ai_gui = select_sport_gui()
             college = sport == "college"
             if no_odds_gui:
                 command_args.append("--no-odds-api")
@@ -1384,8 +1387,8 @@ def main() -> int:
             if index + 1 >= len(command_args):
                 raise ValueError("Use --date YYYY-MM-DD.")
             day = date.fromisoformat(command_args[index+1])
-        if not college and (day or cfp_only):
-            raise ValueError("--date and --cfp-only require --sport college.")
+        if not college and (day or cfp_only or not top25_only):
+            raise ValueError("--date, --cfp-only and --all-college-games require --sport college.")
         if college:
             log_path = application_directory() / "College_Football.log"
             if any(f in command_args for f in ("--week", "--sunday-only", "--history-only", "--reuse-cache", "--refresh-incomplete")):
@@ -1416,7 +1419,7 @@ def main() -> int:
         if no_ai and "--no-odds-api" not in command_args:
             raise ValueError("--no-ai requires --no-odds-api.")
         if college:
-            games, season, week = fetch_college_games(day, cfp_only)
+            games, season, week = fetch_college_games(day, cfp_only, top25_only=top25_only)
         else:
             data = fetch_scoreboard(week=selected_week)
             games, season, week = extract_games(data)
@@ -1430,7 +1433,7 @@ def main() -> int:
             games = filter_event_ids(games, command_args[index+1])
             if any(not pregame_event(g) for g in games):
                 raise ValueError("A selected event is no longer pregame; refresh the selection.")
-        if not sys.argv[1:] or not any(flag in sys.argv[1:] for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api', '--date', '--cfp-only')):
+        if not sys.argv[1:] or not any(flag in sys.argv[1:] for flag in ('--matchup', '--week', '--sunday-only', '--reuse-cache', '--refresh-incomplete', '--no-gui', '--no-odds-api', '--date', '--cfp-only', '--all-college-games')):
             games = select_games_gui(games)
         use_odds_api = "--no-odds-api" not in command_args
         if not reuse_cache:

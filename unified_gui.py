@@ -35,7 +35,7 @@ class Wizard:
         self.mode=tk.StringVar(value="free");self.ai=tk.BooleanVar(value=True);self.odds=tk.BooleanVar(value=False)
         self.sports={"nfl":tk.BooleanVar(value=True),"college":tk.BooleanVar(value=False)}
         self.week=tk.StringVar();self.day=tk.StringVar(value=datetime.now(ET).date().isoformat())
-        self.cfp=tk.BooleanVar(value=False);self.allowance=tk.StringVar(value="1.50")
+        self.top25=tk.BooleanVar(value=True);self.allowance=tk.StringVar(value="1.50")
         self.rates=[tk.StringVar() for _ in range(3)]
         self.events=[];self.checks=[];self.keys={};self.msg=queue.Queue();self.running=False
         self.frame=ttk.Frame(root,padding=24);self.frame.pack(fill="both",expand=True)
@@ -96,14 +96,14 @@ class Wizard:
             messagebox.showerror("API setup","Configure The Odds API key or disable live odds.");return
         self.screen3()
     def screen3(self):
-        self.clear("Choose sports","NFL and ranked college football share the launcher and historical quote archive. Select up to 16 games total.")
-        for key,name in (("nfl","NFL"),("college","College football (Top 25 / CFP)")):
+        self.clear("Choose sports","NFL and college football share the launcher and historical quote archive. Select up to 16 games total.")
+        for key,name in (("nfl","NFL"),("college","College football")):
             ttk.Checkbutton(self.frame,text=name,variable=self.sports[key]).pack(anchor="w",pady=7)
         for name in ("NBA — planned","College basketball — planned","Hockey — planned"):
             ttk.Checkbutton(self.frame,text=name,state="disabled").pack(anchor="w",pady=4)
         ttk.Label(self.frame,text="NFL week (blank = current scoreboard)").pack(anchor="w",pady=(18,2));ttk.Entry(self.frame,textvariable=self.week,width=12).pack(anchor="w")
         ttk.Label(self.frame,text="College date (ET, YYYY-MM-DD; blank = next 7 days)").pack(anchor="w",pady=(12,2));ttk.Entry(self.frame,textvariable=self.day,width=18).pack(anchor="w")
-        ttk.Checkbutton(self.frame,text="College Football Playoff only",variable=self.cfp).pack(anchor="w",pady=5)
+        ttk.Checkbutton(self.frame,text="Top 25 Rankings Only",variable=self.top25).pack(anchor="w",pady=5)
         self.nav(self.screen2,self.load_games,"Load games")
     def load_games(self):
         if not any(x.get() for x in self.sports.values()):messagebox.showerror("Sports","Choose at least one sport.");return
@@ -113,7 +113,7 @@ class Wizard:
             day=date.fromisoformat(self.day.get()) if self.day.get() else None
         except ValueError:
             messagebox.showerror("Date or week","Enter week 1–18 and date YYYY-MM-DD, or leave blank.");return
-        selected=[k for k,v in self.sports.items() if v.get()];cfp=self.cfp.get()
+        selected=[k for k,v in self.sports.items() if v.get()];top25=self.top25.get()
         self.clear("Loading games","Fetching public ESPN schedules only. No AI or Odds API requests.")
         def work():
             from main import fetch_scoreboard,extract_games,game_is_no_longer_pregame
@@ -121,7 +121,7 @@ class Wizard:
             groups=[];errors=[]
             for sport in selected:
                 try:
-                    games,season,label=extract_games(fetch_scoreboard(week)) if sport=="nfl" else fetch_college_games(day,cfp)
+                    games,season,label=extract_games(fetch_scoreboard(week)) if sport=="nfl" else fetch_college_games(day, top25_only=top25)
                     groups.extend((sport,g) for g in games if g.get("event_id") and not game_is_no_longer_pregame(g) and pregame_event(g))
                 except Exception as exc:errors.append(f"{sport}: {exc}")
             self.msg.put(("games",(groups,errors)))
@@ -197,7 +197,7 @@ class Wizard:
             if sport=="nfl" and self.week.get():cmd+=["--week",self.week.get()]
             if sport=="college":
                 if self.day.get():cmd+=["--date",self.day.get()]
-                if self.cfp.get():cmd+=["--cfp-only"]
+                if not self.top25.get():cmd+=["--all-college-games"]
             if paid:
                 if self.odds.get():cmd+=["--odds-api"]
             else:

@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ai_providers import generate_json_ensemble
+from ai_providers import generate_json_ensemble, remember_verified_provider
 from live_research import collect_game_research
 from prop_averages import attach_per_game_averages
 from research_props import evidence_rows, historical_picks, historical_touchdown_candidates
@@ -2537,7 +2537,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "Exclude doubtful, out and IR; missing status is not proof of active. Prioritize dated Adam "
         "Schefter ESPN reports. Return no more than five material injury/news impacts. "
         "summary <= 90 words; game_script <= 65; statistical_rationale <= 24 words; "
-        "risk_factors <= 14 words; return no more than five material injury/news impacts; "
+         "risk_factors <= 14 words; TD rationale <= 24 words, availability_evidence <= 20 words; "
+        "return no more than five material injury/news impacts; keep each explanation concise; "
         "data_gaps <= 4 short items. No commentary outside JSON.\n"
     )
 
@@ -2748,6 +2749,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data["analysis_quality_status"] = "COMPLETE"
     if len(picks) >= target and verified_td_count >= 3:
         data["analysis_quality_status"] = "COMPLETE"
+        if len(used_provider_names) == 1:
+            remember_verified_provider(used_provider_names[0])
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     data["player_research_summary"] = player_research_summary
     data["analysis_version"] = 26

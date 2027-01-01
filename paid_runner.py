@@ -17,7 +17,7 @@ from sportsbook_odds import ensure_api_key_configured, reset_odds_api_run_state
 
 def run(args):
     if args.sport == "college":
-        games, season, week = fetch_college_games(args.date, args.cfp_only)
+        games, season, week = fetch_college_games(args.date, args.cfp_only, top25_only=not args.all_college_games)
     else:
         games, season, week = extract_games(fetch_scoreboard(args.week))
     weekly = [{k:g.get(k) for k in ("Away Team","Home Team","Betting Line","Game Status","event_start_utc")} for g in games]
@@ -50,7 +50,7 @@ def run(args):
         context["role_news"] = (research.get("role_news") or [])[:8]
         game["value_context"] = context
     manifest = {"sport":args.sport,"season":season,"week":week,"created_at":datetime.now(timezone.utc).isoformat(),
-                "games":games,"weekly_slate":weekly}
+                "games":games,"weekly_slate":weekly,"top25_only":not args.all_college_games}
     engine = Path(__file__).resolve().parent / "paid_engine" / "main.py"
     if not engine.is_file():raise RuntimeError("Paid engine missing from this checkout.")
     with tempfile.TemporaryDirectory(prefix="football-slate-") as tmp:
@@ -66,11 +66,13 @@ def main():
     p.add_argument("--event-ids",required=True)
     p.add_argument("--week",type=int)
     p.add_argument("--date",type=date.fromisoformat)
-    p.add_argument("--cfp-only",action="store_true")
+    college_filter=p.add_mutually_exclusive_group()
+    college_filter.add_argument("--cfp-only",action="store_true")
+    college_filter.add_argument("--all-college-games",action="store_true")
     p.add_argument("--odds-api",action="store_true")
     args=p.parse_args()
-    if (args.sport=="nfl" and (args.date or args.cfp_only)) or (args.sport=="college" and args.week):
-        p.error("Use --week for NFL; --date/--cfp-only for college.")
+    if (args.sport=="nfl" and (args.date or args.cfp_only or args.all_college_games)) or (args.sport=="college" and args.week):
+        p.error("Use --week for NFL; --date/--cfp-only/--all-college-games for college.")
     return run(args)
 
 if __name__=="__main__":raise SystemExit(main())
