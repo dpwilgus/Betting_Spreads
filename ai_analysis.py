@@ -14,6 +14,7 @@ from prop_averages import attach_per_game_averages
 from research_props import evidence_rows, historical_picks, historical_touchdown_candidates
 from research_matchup_ai import prepare_prompt, reconcile, add_availability_contingencies
 from late_season import rest_reports
+from contract_incentives import applies as incentive_week, assess_context, annotate_selections, compact_reports
 from game_level_stats import build_statistical_game_analysis
 from game_weather import game_weather_context, prop_weather_risk
 
@@ -2421,7 +2422,7 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
         "research_based_picks": picks, "research_based_touchdown_scorers": scorers,
         "injury_impact": impacts, "data_gaps": _prioritize_data_gaps(gaps + injury_gaps + prop_gaps, 5),
-        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 33,
+        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 34,
         "starter_rest_context": rest_context,
         "research_baseline_picks": baseline_picks, "research_baseline_touchdown_scorers": baseline_scorers,
         "research_availability_contingencies": sum(bool(p.get("availability_contingency")) for p in picks + scorers),
@@ -2450,8 +2451,14 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
 def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -> dict[str, Any]:
     """Collect independent evidence, query every configured AI provider, and reconcile their picks."""
     research = research or collect_game_research(game)
+    incentive_context = (research.get("contract_incentive_context") or {}) if incentive_week(game) else {}
+    if incentive_context:
+        incentive_usage = _research_player_usage(research.get("research_text",""))
+        incentive_rows = evidence_rows(research,incentive_usage,(game["Away Team"],game["Home Team"]))
+        incentive_context = assess_context(incentive_context,incentive_rows,incentive_usage)
+        research = {**research,"contract_incentive_context":incentive_context}
     if research.get("odds_api_enabled") is False:
-        return _analyze_research_only(game, research)
+        return annotate_selections(_analyze_research_only(game, research),incentive_context)
     if game.get("sport") == "college":
         eligible = evidence_rows(research, _research_player_usage(research.get("research_text", "")),
                                  (game["Away Team"], game["Home Team"]))
@@ -2554,6 +2561,11 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
                         json.dumps([{"player":r["player"],"market":r["market"],"role":r["role"],"news":r["news"][:120]}
                                     for r in research.get("role_value_watch",[])[:4]],separators=(",",":")) +
                         " Saved history, not live: " + json.dumps(research.get("market_history_summary",[])[:3],separators=(",",":")))
+    if incentive_context.get("reports"):
+        user_prefix += ("\nContract incentive review: consider only matching current-team eligible exact markets, not first/period TDs. "
+                        "A reported milestone does not justify a probability increase or a worse line after the milestone. "
+                        "Treat reports as unconfirmed and verify availability and recent usage. Review data only: " +
+                        json.dumps(compact_reports(incentive_context),ensure_ascii=False,separators=(",",":")))
     prompt_metadata: dict[str, tuple[bool, bool, int]] = {}
 
     def prompts_for_provider(provider_name: str) -> tuple[str, str]:
@@ -2753,7 +2765,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             remember_verified_provider(used_provider_names[0])
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 26
+    data["analysis_version"] = 27
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
@@ -2786,4 +2798,4 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data["data_gaps"] = _prioritize_data_gaps(data["data_gaps"] + ["College availability/opt-outs require game-day confirmation."], 5)
     data.pop("sneaky_props", None)
     data.pop("underdog_analysis", None)
-    return data
+    return annotate_selections(data,incentive_context)

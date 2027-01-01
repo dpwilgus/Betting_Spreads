@@ -232,6 +232,8 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 "source": sources[key], "rest_risk": rest_risk(rest_context, team, player),
                 "reason": str(candidate.get("research_reason") or "")[:180],
                 "market_anchors": anchors, "value_watches": watches,
+                "contract_incentives": [r for r in (research.get("contract_incentive_context") or {}).get("reports", [])
+                                        if r.get("eligible") and r.get("team")==team and name_key(r.get("player"))==key],
             })
         # Favor established, current workloads and retain deterministic order.
         rows.sort(key=lambda r: (
@@ -289,6 +291,7 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 5) ->
     Use a half-point near the season average, rather than lowering a line until
     every game clears it. Require at least two of the last three games on one side.
     """
+    from contract_incentives import aligned
     used = {name_key(pick.get("player_or_team")) for pick in existing}
     result = []
     for row in rows:
@@ -315,10 +318,11 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 5) ->
                 continue
             if side == "Under" and threshold < 0.70 * min(average, recent_average):
                 continue
-            choices.append((hits, market, side, threshold, average, recent_average, recent, anchored,basis))
+            incentive = any(aligned(r,row["team"],row["player"],market,side,threshold) for r in row.get("contract_incentives",[]))
+            choices.append((hits, market, side, threshold, average, recent_average, recent, anchored,basis,incentive))
         if not choices:
             continue
-        hits, market, side, threshold, average, recent_average, recent, anchored,basis = max(choices, key=lambda c: (c[0], direction_agrees(c[2],c[3],c[6]), c[7], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
+        hits, market, side, threshold, average, recent_average, recent, anchored,basis,incentive = max(choices, key=lambda c: (c[0], direction_agrees(c[2],c[3],c[6]), c[7], c[9], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
         label = MARKETS[market][0]
         result.append({
             "market_type": "Player Prop", "player_or_team": row["player"],
@@ -336,6 +340,7 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 5) ->
             "risk_factors": "Small historical sample; no calibrated probability, matchup adjustment or live price.",
             "research_source": row["source"], "research_origin": "historical_fallback",
             "threshold_basis": basis, "direction_mean_agrees":direction_agrees(side,threshold,recent),
+            "incentive_aligned": incentive,
             "line_reference":row.get("market_anchors",{}).get(market) if anchored else None,
             "average_per_game": f"{label.capitalize()}: {average:.1f} season / {recent_average:.1f} last 3",
         })
@@ -350,6 +355,7 @@ def strong_td_form(profile: dict) -> bool:
 
 def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
     """Rank independent current-season TD candidates, preserving observation counts."""
+    from contract_incentives import aligned
     ranked = []
     seen = set()
     for row in rows:
@@ -395,7 +401,8 @@ def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
         # Positive scoring evidence outranks volume-only watches; prefer current
         # available roles over questionable designations, then production/usage.
         score = (total > 0, not row.get("rest_risk"), "questionable" not in row["availability"].casefold(), strong_td_form(profile),
-                 rate * 3 + hits / sample + min(profile["recent_opportunities"], 20) * .03)
+                 rate * 3 + hits / sample + min(profile["recent_opportunities"], 20) * .03,
+                 any(aligned(r,row["team"],row["player"],"player_anytime_td","yes") for r in row.get("contract_incentives",[])))
         ranked.append((score, model))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     return [model for _, model in ranked]

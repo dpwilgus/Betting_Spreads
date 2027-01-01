@@ -19,6 +19,11 @@ GAME = {"Away Team": "Kansas City Chiefs", "Home Team": "Detroit Lions",
 
 
 class IndependentContextTests(unittest.TestCase):
+    def setUp(self):
+        stub = patch("contract_incentives.search_articles",return_value=([],True))
+        stub.start()
+        self.addCleanup(stub.stop)
+
     def test_indoor_clinching_and_named_rest_risk_are_sourced(self):
         urls = []
         def fetch(url):

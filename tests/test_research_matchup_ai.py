@@ -104,3 +104,23 @@ class ResearchMatchupEvidenceTests(unittest.TestCase):
         impacts = add_availability_contingencies([], [scorer], [subject, reserve], [low_form], lambda p: True, {})
         self.assertIsNone(scorer["availability_contingency"]["reserve"])
         self.assertIn("No eligible unused", impacts[0]["affected_player"])
+
+class ContractIncentiveFactorTests(unittest.TestCase):
+    def test_compact_ai_factor_is_specific_to_eligible_player_market_and_line(self):
+        from contract_incentives import aligned
+        from research_matchup_ai import _context, _factor_evidence
+        team="Team A"
+        report={"team":team,"player":"Example Runner","remaining":50,"metric":"rushing yards",
+                "market":"player_rush_yds","eligible":True,"published":"2026-12-31T17:00:00+00:00",
+                "url":"https://example.com/report"}
+        facts=_context({"contract_incentive_context":{"reports":[report]}},(team,"Team B"),{}, {})
+        code=next(k for k,v in facts.items() if v["kind"]=="incentive")
+        row={"team":team,"player":"Example Runner"}
+        explanation, sources = _factor_evidence([code],row,"ry","Over",facts,49.5)
+        self.assertIn("50 rushing yards",explanation)
+        self.assertIn("https://example.com/report",sources)
+        self.assertIsNone(_factor_evidence([code],row,"ry","Under",facts,49.5))
+        self.assertIsNone(_factor_evidence([code],row,"ry","Over",facts,50.5))
+        self.assertIsNone(_factor_evidence([code],row,"rey","Over",facts,49.5))
+        self.assertIsNone(_factor_evidence([code],{**row,"player":"Different Runner"},"ry","Over",facts,49.5))
+        self.assertFalse(_context({"contract_incentive_context":{"reports":[{**report,"eligible":False}]}},(team,"Team B"),{}, {}))

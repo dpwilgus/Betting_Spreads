@@ -17,6 +17,7 @@ from typing import Any
 import certifi
 from game_weather import preserve_game_info
 from late_season import is_late_season, build_late_season_context
+from contract_incentives import collect_context as collect_incentive_context
 
 HEADERS = {"User-Agent": "Betting-Spreads/3.0 (independent NFL research)"}
 
@@ -2165,6 +2166,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
         )
 
     starter_rest_context = []
+    contract_incentive_context = {}
     if is_late_season(game):
         standings, standings_url = {}, ""
         try:
@@ -2186,6 +2188,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                 "url": report["url"]})
         news_sections.append("LATE-SEASON STARTER REST / PLAYOFF CONTEXT: " +
                              json.dumps(starter_rest_context, ensure_ascii=False, separators=(",", ":")))
+        contract_incentive_context = collect_incentive_context(game, selected_player_candidates, late_articles, team_recent_results)
+        for report in contract_incentive_context.get("reports", []):
+            sources.append({"title": f"Reported contract incentive — {report['player']}", "url": report["url"]})
 
     # Player usage is essential for prop/TD evaluation. Keep it ahead of injury
     # context so prompt trimming cannot silently remove one team's game logs.
@@ -2213,6 +2218,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
         "news_evidence_text": "\n\n".join(news_sections),
         "role_news": [a for values in news_articles_by_team.values() for a in values] + relevant_schefter + independent_articles,
         "starter_rest_context": starter_rest_context,
+        "contract_incentive_context": contract_incentive_context,
         "sources": unique,
         "rosters": rosters,
         "injury_statuses": injury_statuses,

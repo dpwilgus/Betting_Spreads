@@ -357,7 +357,9 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             sheet.row_dimensions[row].height = 42
 
     from market_value import write_matchup_watch
-    source_row = write_matchup_watch(sheet, sheet.max_row + 2, analysis, 10)
+    from contract_incentives import write_section as write_incentive_section
+    next_row = write_incentive_section(sheet,sheet.max_row+2,analysis.get("contract_incentive_context"),10)
+    source_row = write_matchup_watch(sheet, next_row, analysis, 10)
     sheet.cell(source_row, 1, "RESEARCH SOURCES")
     sheet.cell(source_row, 1).font = white_bold
     sheet.cell(source_row, 1).fill = navy

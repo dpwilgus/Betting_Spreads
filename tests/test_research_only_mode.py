@@ -67,6 +67,39 @@ def response(picks=None, scorers=None):
 
 
 class ResearchOnlyAnalysisTests(unittest.TestCase):
+    def test_late_season_incentive_is_an_eligible_compact_option_and_not_a_probability(self):
+        game={**GAME,"week":17,"season_type":2,"event_start_utc":"2027-01-02T18:00Z"}
+        research=collector_fixture(game)
+        player=f"{GAME['Away Team']} Receiver 4"
+        research["contract_incentive_context"]={"status":"Reported, not verified","feeds_available":2,"reports":[{
+            "team":GAME["Away Team"],"player":player,"market":"player_receptions","stat":"receptions",
+            "metric":"receptions","remaining":6,"published":"2026-12-31T17:00:00+00:00",
+            "url":"https://example.com/incentive","report":"Needs six receptions for reported contract bonus","eligible":False}]}
+        def select(_instructions,_prefix,**kwargs):
+            system,prompt=kwargs["prompt_factory"]("groq")
+            self.assertLessEqual(len(system)+len(prompt),6650)
+            records=[json.loads(line) for line in prompt.splitlines() if line.startswith("{")]
+            code=next(r["factor"] for r in records if r.get("factor","").startswith("C"))
+            record=next(r for r in records if r.get("player")==player and "o" in r)
+            option=next(o for o in record["o"] if o[1:4]==["rec","O",5.5] and code in o[-1])
+            return [({"picks":[{"id":option[0],"factors":[code]}],"touchdown_scorers":[]},"groq")],[],["groq"]
+        with patch.object(ai_analysis,"generate_json_ensemble",side_effect=select) as provider:
+            result=ai_analysis.analyze_game(game,research)
+        provider.assert_called_once()
+        pick=result["research_based_picks"][0]
+        self.assertEqual(pick["player_or_team"],player)
+        self.assertIn("Reported contract incentive",pick["statistical_rationale"])
+        self.assertIsNone(pick["estimated_hit_probability"])
+        self.assertEqual(len(result["research_based_picks"]),5)
+        self.assertEqual(len(result["research_based_touchdown_scorers"]),3)
+        self.assertTrue(result["contract_incentive_context"]["reports"][0]["eligible"])
+        with patch.object(ai_analysis,"generate_json_ensemble") as provider:
+            baseline=ai_analysis.analyze_game(game,{**research,"ai_enabled":False})
+        provider.assert_not_called()
+        self.assertTrue(baseline["contract_incentive_context"]["reports"][0]["eligible"])
+        self.assertEqual(len(baseline["research_based_picks"]),5)
+
+
     def test_compact_groq_prompt_preserves_source_linked_evidence_for_both_teams(self):
         research = collector_fixture()
         captured = {}

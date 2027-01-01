@@ -10,6 +10,8 @@ from main import (fetch_scoreboard, extract_games, game_is_no_longer_pregame,
                   attach_sportsbook_quotes, collect_game_research, collect_college_research,
                   fetch_college_games, _research_player_usage)
 from market_value import prepare_context
+from contract_incentives import assess_context
+from research_props import evidence_rows
 from market_history import independent_rows
 from game_weather import game_weather_context
 from unified_plan import filter_event_ids, pregame_event
@@ -39,8 +41,12 @@ def run(args):
             attach_sportsbook_quotes(game,research,use_odds_api=args.odds_api)
         except Exception as exc:
             research["market_history_warning"] = f"Odds context unavailable: {type(exc).__name__}"
-        prepare_context(game,research,_research_player_usage(research.get("research_text","")))
+        usage = _research_player_usage(research.get("research_text",""))
+        prepare_context(game,research,usage)
         context = {k:research.get(k) for k in ("market_history_rows","market_history_summary","role_value_watch","market_history_warning")}
+        if research.get("contract_incentive_context"):
+            context["contract_incentive_context"] = assess_context(research["contract_incentive_context"],
+                evidence_rows(research,usage,(game["Away Team"],game["Home Team"])),usage)
         context["captured_quotes"] = independent_rows(game,research) if args.odds_api and research.get("odds_api_enabled") is True else []
         context["odds_api_enabled"] = args.odds_api
         try:

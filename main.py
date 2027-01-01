@@ -597,6 +597,8 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
                 row_num += 1
         gap_row = row_num + 2
 
+    from contract_incentives import write_section as write_incentive_section
+    gap_row = write_incentive_section(sheet,gap_row,analysis.get("contract_incentive_context"),11)
     sheet.cell(gap_row, 1, "DATA LIMITATIONS")
     sheet.cell(gap_row, 1).font = white_bold
     sheet.cell(gap_row, 1).fill = navy
@@ -1199,7 +1201,7 @@ def _save_cached_analysis(game: dict, analysis: dict) -> None:
 
 def _cached_analysis_is_complete(cached: dict | None) -> bool:
     """Only reuse versioned cache entries that contain at least one usable analysis section."""
-    if not isinstance(cached, dict) or cached.get("analysis_version") != 26:
+    if not isinstance(cached, dict) or cached.get("analysis_version") != 27:
         return False
     picks = cached.get("picks")
     scorers = cached.get("touchdown_scorers")
@@ -1557,6 +1559,8 @@ def main() -> int:
                         "research_mode": "independent_research_only" if research else "unavailable",
                     }
                     if research:
+                        if research.get("contract_incentive_context"):
+                            fallback_analysis["contract_incentive_context"] = research["contract_incentive_context"]
                         fallback_analysis["statistical_game_analysis"] = build_statistical_game_analysis(
                             game, research
                         )
