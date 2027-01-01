@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlencode
 from game_weather import _get_json, game_weather_context
 from late_season import build_late_season_context, is_late_season, parse_time
+from contract_incentives import collect_context as collect_incentive_context
 
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/"
 
@@ -83,6 +84,7 @@ class ContextCollector:
         if game.get("venue") and isinstance(game.get("scoreboard_url"), str):
             sources.append({"title": "ESPN scoreboard venue", "url": game["scoreboard_url"]})
         rest = []
+        incentives = (game.get("value_context") or {}).get("contract_incentive_context") or {}
         if is_late_season(game):
             season = str(game.get("season") or "")
             standings_url = ("https://site.api.espn.com/apis/v2/sports/football/nfl/standings?"
@@ -105,6 +107,8 @@ class ContextCollector:
                 sources.append({"title": "ESPN season standings", "url": standings_url})
             rest = build_late_season_context(game, candidates, standings,
                                              standings_url if standings else "", articles, now)
+            if not incentives:
+                incentives = collect_incentive_context(game,candidates,articles,now=now)
             # Bound the supplemental prompt; keep confirmed rest and workload reports first.
             for team in rest:
                 rows = team["reports"]
@@ -116,4 +120,4 @@ class ContextCollector:
                     team["status"] += "; additional reports omitted, verify with fresh research."
         # Keep the evidence separate from the AI's web-search citations.
         return {"as_of": now.isoformat(), "weather": weather, "starter_rest": rest,
-                "sources": list({s["url"]: s for s in sources}.values())}
+                "contract_incentive_context": incentives, "sources": list({s["url"]: s for s in sources}.values())}

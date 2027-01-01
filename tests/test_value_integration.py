@@ -85,3 +85,22 @@ class PaidContextSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"no longer pregame"):
                 ai_analysis.analyze_game(game,"fake")
             request.assert_not_called()
+
+    def test_paid_late_season_prompt_checks_incentives_without_separate_api_request(self):
+        game, _, now = self.fixture()
+        game.update(sport="nfl",week=17,season_type=2)
+        report={"team":"Team A","player":"Example Runner","metric":"rushing yards","remaining":50,
+                "market":"player_rush_yds","published":(now-timedelta(hours=1)).isoformat(),
+                "url":"https://example.com/incentive","eligible":True,"status":"Usage-supported"}
+        game["value_context"]={"contract_incentive_context":{"reports":[report],"feeds_available":2}}
+        with patch("market_history.read_for_game",return_value=[]), \
+             patch.object(ai_analysis.urllib.request,"urlopen",side_effect=RuntimeError("stop before network")) as request:
+            with self.assertRaisesRegex(RuntimeError,"stop before network"):
+                ai_analysis.analyze_game(game,"fake")
+        request.assert_called_once()
+        payload=json.loads(request.call_args.args[0].data)
+        prompt=payload["input"][1]["content"]
+        self.assertIn("LATE-SEASON CONTRACT INCENTIVES",prompt)
+        self.assertIn("Example Runner",prompt)
+        self.assertIn("not a probability uplift",prompt)
+        self.assertEqual(payload["text"]["format"]["schema"]["properties"]["picks"]["minItems"],5)
