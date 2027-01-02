@@ -8,12 +8,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ai_providers import generate_json_ensemble
+from ai_providers import generate_json_ensemble, remember_verified_provider
 from live_research import collect_game_research
 from prop_averages import attach_per_game_averages
 from research_props import evidence_rows, historical_picks, historical_touchdown_candidates
 from research_matchup_ai import prepare_prompt, reconcile, add_availability_contingencies
 from late_season import rest_reports
+from contract_incentives import applies as incentive_week, assess_context, annotate_selections, compact_reports
 from game_level_stats import build_statistical_game_analysis
 from game_weather import game_weather_context, prop_weather_risk
 
@@ -2247,7 +2248,7 @@ def _merge_provider_analyses(
 def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> dict[str, Any]:
     """Build independent output first, then validate optional AI matchup discoveries."""
     college = game.get("sport") == "college"
-    target = 5 if college else 3
+    target = 5
     teams = (str(game["Away Team"]), str(game["Home Team"]))
     original = str(research.get("research_text") or "")
     usage = _research_player_usage(original)
@@ -2287,7 +2288,7 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
                 pick.get("market_key") in {"player_pass_yds", "player_pass_completions",
                                           "player_reception_yds", "player_receptions"})
     prop_pool.sort(key=lambda pick: (bool(pick.get("rest_risk")), bool(weather_sensitive(pick)),
-                                   pick.get("availability") == "Questionable"))
+                                   pick.get("availability") == "Questionable", not pick.get("direction_mean_agrees", True)))
     for item in prop_pool + td_pool:
         risk = prop_weather_risk(weather, item.get("market_key", ""), item.get("side", ""))
         if risk:
@@ -2421,7 +2422,7 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
         "summary": summary, "game_script": script, "picks": [], "touchdown_scorers": [],
         "research_based_picks": picks, "research_based_touchdown_scorers": scorers,
         "injury_impact": impacts, "data_gaps": _prioritize_data_gaps(gaps + injury_gaps + prop_gaps, 5),
-        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 32,
+        "analysis_quality_status": "RESEARCH_ONLY", "analysis_version": 34,
         "starter_rest_context": rest_context,
         "research_baseline_picks": baseline_picks, "research_baseline_touchdown_scorers": baseline_scorers,
         "research_availability_contingencies": sum(bool(p.get("availability_contingency")) for p in picks + scorers),
@@ -2450,8 +2451,14 @@ def _analyze_research_only(game: dict[str, Any], research: dict[str, Any]) -> di
 def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -> dict[str, Any]:
     """Collect independent evidence, query every configured AI provider, and reconcile their picks."""
     research = research or collect_game_research(game)
+    incentive_context = (research.get("contract_incentive_context") or {}) if incentive_week(game) else {}
+    if incentive_context:
+        incentive_usage = _research_player_usage(research.get("research_text",""))
+        incentive_rows = evidence_rows(research,incentive_usage,(game["Away Team"],game["Home Team"]))
+        incentive_context = assess_context(incentive_context,incentive_rows,incentive_usage)
+        research = {**research,"contract_incentive_context":incentive_context}
     if research.get("odds_api_enabled") is False:
-        return _analyze_research_only(game, research)
+        return annotate_selections(_analyze_research_only(game, research),incentive_context)
     if game.get("sport") == "college":
         eligible = evidence_rows(research, _research_player_usage(research.get("research_text", "")),
                                  (game["Away Team"], game["Home Team"]))
@@ -2470,7 +2477,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
             data["odds_api_status"] = research.get("odds_api_status", "No eligible quotes")
             return data
     college = game.get("sport") == "college"
-    target = 5 if college else 3
+    target = 5
     base = Path(__file__).resolve().parent / "agents"
     instructions = (
         (base / "NFL_MATCHUP_ANALYST.md").read_text(encoding="utf-8")
@@ -2511,7 +2518,7 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "injury_impact and data_gaps. Include all schema fields. All probability values "
         "must use percentage points from 0 to 100 (for example, 60 means 60%, not 0.60). "
         f"Only these teams: {team_names[0]} and {team_names[1]}. " +
-        ("Target five ranked PLAYER PROPS when at least five exact, defensible, eligible quotes are supported; " if college else "Target three ranked PLAYER PROPS when at least three exact, defensible, eligible quotes are supported; ") +
+        "Target five ranked PLAYER PROPS when at least five exact, defensible, eligible quotes are supported; " +
         "if the supplied verified markets or independent usage/availability evidence support fewer, return only that supported subset and disclose the shortfall. "
         "Evaluate the full quoted candidate pool before ranking. "
         "Every returned pick must match an exact supplied Odds API player, market, side, point, price and sportsbook quote. "
@@ -2537,7 +2544,8 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         "Exclude doubtful, out and IR; missing status is not proof of active. Prioritize dated Adam "
         "Schefter ESPN reports. Return no more than five material injury/news impacts. "
         "summary <= 90 words; game_script <= 65; statistical_rationale <= 24 words; "
-        "risk_factors <= 14 words; return no more than five material injury/news impacts; "
+         "risk_factors <= 14 words; TD rationale <= 24 words, availability_evidence <= 20 words; "
+        "return no more than five material injury/news impacts; keep each explanation concise; "
         "data_gaps <= 4 short items. No commentary outside JSON.\n"
     )
 
@@ -2545,6 +2553,19 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         user_prefix = user_prefix.replace("NFL-wide", "college-wide").replace("Prioritize dated Adam Schefter ESPN reports.", "Prioritize dated college team and playoff availability reports.")
         user_prefix += " College neutral-site and postseason context matters. Use only current college team identities; do not apply NFL rankings or injury rules. No game-day availability presumed."
 
+    if research.get("market_history_summary") or research.get("role_value_watch"):
+        user_prefix += (" Compare the break-even implied by exact supplied live American prices with your evidence-based estimate; "
+                        "highest TD likelihood is not automatically best value. Investigate emerging workload/role changes and exact prices for alternatives. "
+                        "Historical observations and saved prices are not fresh quotes or calibrated predictions; never assert positive EV from small samples. "
+                        "The compact watch data below is conditional: " +
+                        json.dumps([{"player":r["player"],"market":r["market"],"role":r["role"],"news":r["news"][:120]}
+                                    for r in research.get("role_value_watch",[])[:4]],separators=(",",":")) +
+                        " Saved history, not live: " + json.dumps(research.get("market_history_summary",[])[:3],separators=(",",":")))
+    if incentive_context.get("reports"):
+        user_prefix += ("\nContract incentive review: consider only matching current-team eligible exact markets, not first/period TDs. "
+                        "A reported milestone does not justify a probability increase or a worse line after the milestone. "
+                        "Treat reports as unconfirmed and verify availability and recent usage. Review data only: " +
+                        json.dumps(compact_reports(incentive_context),ensure_ascii=False,separators=(",",":")))
     prompt_metadata: dict[str, tuple[bool, bool, int]] = {}
 
     def prompts_for_provider(provider_name: str) -> tuple[str, str]:
@@ -2740,9 +2761,11 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data["analysis_quality_status"] = "COMPLETE"
     if len(picks) >= target and verified_td_count >= 3:
         data["analysis_quality_status"] = "COMPLETE"
+        if len(used_provider_names) == 1:
+            remember_verified_provider(used_provider_names[0])
     data["data_gaps"] = _prioritize_data_gaps(data.get("data_gaps", []), 4)
     data["player_research_summary"] = player_research_summary
-    data["analysis_version"] = 25
+    data["analysis_version"] = 27
     data["odds_api_status"] = research.get("odds_api_status", "not_configured")
     data["odds_api_usage"] = research.get("odds_api_usage", {})
     data["selected_player_candidates"] = research.get("selected_player_candidates", {})
@@ -2775,4 +2798,4 @@ def analyze_game(game: dict[str, Any], research: dict[str, Any] | None = None) -
         data["data_gaps"] = _prioritize_data_gaps(data["data_gaps"] + ["College availability/opt-outs require game-day confirmation."], 5)
     data.pop("sneaky_props", None)
     data.pop("underdog_analysis", None)
-    return data
+    return annotate_selections(data,incentive_context)

@@ -44,7 +44,7 @@ You can also configure environment variables before launching:
 - `NVIDIA_API_KEY` (optional; final free-provider fallback)
 - `OPENAI_API_KEY` (optional; paid)
 
-The default free-provider order is Gemini → Groq → OpenRouter → NVIDIA. Providers without a saved key are skipped. OpenAI is excluded from normal rotation so a free run cannot unexpectedly incur OpenAI API charges. To deliberately enable the optional paid provider, set `AI_ALLOW_PAID=1` and include `openai` in `AI_PROVIDER_ORDER`, for example `AI_ALLOW_PAID=1` and `AI_PROVIDER_ORDER=GEMINI,GROQ,OPENROUTER,NVIDIA,OPENAI`. You can override the free-provider order with `AI_PROVIDER_ORDER`, for example `GROQ,OPENROUTER,GEMINI,NVIDIA`. Optional model overrides are `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL`, `NVIDIA_MODEL`, and `OPENAI_MODEL`.
+The default free-provider order is Gemini → Groq → OpenRouter → NVIDIA. Providers without a saved key are skipped. OpenAI is excluded from normal rotation so a free run cannot unexpectedly incur OpenAI API charges. To deliberately enable the optional paid provider, set `AI_ALLOW_PAID=1` and include `openai` in `AI_PROVIDER_ORDER`, for example `AI_ALLOW_PAID=1` and `AI_PROVIDER_ORDER=GEMINI,GROQ,OPENROUTER,NVIDIA,OPENAI`. You can override the free-provider order with `AI_PROVIDER_ORDER`, for example `GROQ,OPENROUTER,GEMINI,NVIDIA`. After a complete verified five-prop/three-TD result, the successful free provider is preferred for the remainder of that run (unless an explicit provider order or ensemble mode is configured). Verified-mode output limits default to 6,000 for Gemini and 3,200 for OpenRouter; compact research retains the smaller 3,500 and 1,400 defaults. Override with `GEMINI_MAX_OUTPUT_TOKENS` or `OPENROUTER_MAX_COMPLETION_TOKENS` within the supported bounds. These are maximum allowances, not guaranteed token usage. Optional model overrides are `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL`, `NVIDIA_MODEL`, and `OPENAI_MODEL`.
 
 ### NVIDIA NIM (experimental fallback)
 
@@ -80,7 +80,7 @@ On first launch, paste the API key into the app's Odds API setup window. The key
 
 The app uses the official API endpoints only; it does not scrape sportsbook websites. It requests US-region odds one event at a time for player props. The `/sports` preflight endpoint is free and is used to refresh the live credit balance before a slate. The monitor records request/credit headers, displays the preflight balance, reports observed credits charged and latest remaining balance, and stops making new event requests when the configured reserve would be breached. The default reserve is 25 credits; change it before launching with `ODDS_API_RESERVE_CREDITS=10` (or another non-negative integer). The latest known balance is considered stale after one hour and is not presented as a live balance. Recent quotes are cached locally for five minutes.
 
-By default, Odds API mode remains enabled and only exact timestamped sportsbook quotes can be labeled verified. To deliberately run without any Odds API calls or key prompt, use `--no-odds-api`. In that mode, independent ESPN roster, injury, workload and recent scoring evidence supports a target of three player-prop research thresholds and three anytime-TD research candidates per pregame matchup. Optional AI matchup discovery receives a compact, balanced menu of independently prevalidated multi-market options (including eligible alternative thresholds), rather than asking the model to calculate a line. The AI chooses exact option IDs and optionally cites only the evidence factors attached to each option. A valid choice is retained even if its optional explanation contains invalid references; those references are omitted and counted. The player-prop baseline remains independent; the TD baseline prioritizes documented season and recent scoring evidence. The model references independently supplied workload, opponent-defense, injury, conditional game-script, and outdoor-weather evidence; it does not supply factual claims, prices or probabilities. Every suggestion must pass independent role, availability, observed-outcome and threshold checks; unsupported suggestions and provider failures fall back to the same independent research. No new paid data source or additional model pass is required. The matchups show recommendation origin, AI-selected context, and agreement with the independent baseline. The log reports offered options, validated/rejected proposals with reasons, new markets versus threshold-only changes, invalid optional evidence references, and final baseline overlap. Novelty and agreement are diagnostic measures, not accuracy metrics. Use the same slate with `--no-ai --no-odds-api` to compare the independent baseline. Historical observations (for example 2/3 recent games) are not calibrated probabilities. If fewer than three eligible candidates exist, the workbook and log explicitly disclose the shortfall rather than inventing a suggestion. These appear in separate workbook sections labeled **NOT SPORTSBOOK VERIFIED**; no bookmaker, current line, or price is invented, and they do not count toward verified pick targets. They can appear in Best Overall Bets with explicit unverified labels. The research-only mode is explicit and does not silently activate when the Odds API runs out of credits. Selected questionable players are explicitly conditional on active status and expected workload. If inactive, withdraw the original idea (including unders); the risk and injury-impact sections show an independently eligible unused same-team reserve when available, or say no supported reserve is available. Reserves are not additional ranked bets and do not assume inherited workload or verified prices. The weekly shortlist preserves the conditional warning.
+By default, Odds API mode remains enabled and only exact timestamped sportsbook quotes can be labeled verified. To deliberately run without any Odds API calls or key prompt, use `--no-odds-api`. In that mode, independent ESPN roster, injury, workload and recent scoring evidence supports a target of five player-prop research thresholds and three anytime-TD research candidates per pregame matchup. Optional AI matchup discovery receives a compact, balanced menu of independently prevalidated multi-market options (including eligible alternative thresholds), rather than asking the model to calculate a line. The AI chooses exact option IDs and optionally cites only the evidence factors attached to each option. A valid choice is retained even if its optional explanation contains invalid references; those references are omitted and counted. The player-prop baseline remains independent; the TD baseline prioritizes documented season and recent scoring evidence. The model references independently supplied workload, opponent-defense, injury, conditional game-script, and outdoor-weather evidence; it does not supply factual claims, prices or probabilities. Every suggestion must pass independent role, availability, observed-outcome and threshold checks; unsupported suggestions and provider failures fall back to the same independent research. No new paid data source or additional model pass is required. The matchups show recommendation origin, AI-selected context, and agreement with the independent baseline. The log reports offered options, validated/rejected proposals with reasons, new markets versus threshold-only changes, invalid optional evidence references, and final baseline overlap. Novelty and agreement are diagnostic measures, not accuracy metrics. Use the same slate with `--no-ai --no-odds-api` to compare the independent baseline. Historical observations (for example 2/3 recent games) are not calibrated probabilities. If fewer than five eligible player-prop or three eligible TD candidates exist, the workbook and log explicitly disclose the shortfall rather than inventing a suggestion. These appear in separate workbook sections labeled **NOT SPORTSBOOK VERIFIED**; no bookmaker, current line, or price is invented, and they do not count toward verified pick targets. They can appear in Best Overall Bets with explicit unverified labels. The research-only mode is explicit and does not silently activate when the Odds API runs out of credits. Selected questionable players are explicitly conditional on active status and expected workload. If inactive, withdraw the original idea (including unders); the risk and injury-impact sections show an independently eligible unused same-team reserve when available, or say no supported reserve is available. Reserves are not additional ranked bets and do not assume inherited workload or verified prices. The weekly shortlist preserves the conditional warning.
 
 The GUI lets you choose Sunday, non-Sunday, or the entire week, then select individual matchups. Every game in the selected slate is checked by default. The workbook includes a final `Best Overall Bets` tab ranking up to 10 eligible player props and anytime-TD candidates across the games you selected, including research-only runs with or without AI. Verified candidates use model hit estimates, with confidence/data quality as tie-breakers; historical candidates use a sample-size-aware Wilson lower bound of observed recent hit frequency for ranking only (not a predicted probability). Questionable availability lowers priority and weather risk breaks ties. If both kinds exist, verified candidates precede historical ideas. Research-only rows show observed results and leave model probability unestimated. The shortlist never invents missing evidence, quotes or prices. Use `--no-gui` to process the full ESPN scoreboard without the selection window. For a specific regular-season week, add `--week N`; combine it with `--matchup` to focus on one future or current-week game, for example `python main.py --week 15 --matchup "Indianapolis Colts at Houston Texans"`. To run a full research-only slate, use `python main.py --no-gui --week 15 --no-odds-api`.
 
@@ -97,14 +97,14 @@ Provider plan limits and market coverage can change. Check the provider's usage 
 ## Workbook contents
 
 - **Weekly Matchups:** kickoff in Eastern Time, away team, home team, ESPN betting line, and game status.
-- **One tab per matchup:** matchup summary, expected game script, a target of at least three verified sportsbook player props (no model-only picks) and three verified anytime-touchdown props, a separate deterministic statistical game-level analysis, injury/news impacts, season and last-five team scoring/ATS evidence, data limitations, and a source index with clickable links.
+- **One tab per matchup:** matchup summary, expected game script, a target of at least five verified sportsbook player props (no model-only picks) and three verified anytime-touchdown props, a separate deterministic statistical game-level analysis, injury/news impacts, season and last-five team scoring/ATS evidence, data limitations, and a source index with clickable links.
 - The redundant Spread and Sportsbook columns are intentionally omitted from the main schedule sheet.
 
 ## Research and probability limitations
 
 - ESPN's public scoreboard endpoint supplies the schedule and available game line. It is unofficial and may change without notice.
 - ESPN game summaries, rosters, depth charts, player game logs, team statistics, team-news headlines, and available team injury endpoints are fetched independently of the AI provider. The collector researches a broader core player pool and adds next-man-up candidates for relevant injuries before AI analysis. Candidate evidence is retained in the workbook even when the AI does not recommend that player. The selected AI provider analyzes this evidence; it does not automatically have web search. Current player-prop prices must be independently present in the evidence to be labeled verified.
-- Every recommended player prop and anytime-touchdown prop must match an exact live Odds API quote, including player, market, side, point where applicable, price, sportsbook, and retrieval/source evidence. Unverified or model-only props are removed and never shown as bets. If fewer than three player props or three anytime-TD quotes survive, the matchup is marked **DEGRADED** and the shortfall is disclosed; the app never invents a replacement.
+- Every recommended player prop and anytime-touchdown prop must match an exact live Odds API quote, including player, market, side, point where applicable, price, sportsbook, and retrieval/source evidence. Unverified or model-only props are removed and never shown as bets. If fewer than five player props or three anytime-TD quotes survive, the matchup is marked **DEGRADED** and the shortfall is disclosed; the app never invents a replacement.
 - Estimated hit probabilities and 1–10 confidence ratings are research estimates, not guarantees or independently audited forecasts. Confidence reflects the reliability of available data and the stability of the estimate; it is not the same as probability.
 - The game-level section is calculated without an AI model. It compares each team's season points scored/allowed per game with its last-five-game scoring/allowance averages, shows ESPN ATS season and last-five records when available, projects each team's points, and compares the projected margin and combined total with verified sportsbook spread/total quotes. The methodology is shown in the workbook. Missing source data is labeled unavailable rather than estimated. ESPN Core injury statuses are applied as a deterministic safety check so players listed Out, Doubtful, or on injured reserve are removed from player-prop and touchdown recommendations. Research source URLs and material data gaps are included in each game tab.
 - API use is subject to each selected provider's free-tier limits or paid pricing. An internet connection is required. Provider fallback does not combine quotas and cannot guarantee uninterrupted free access.
@@ -169,7 +169,7 @@ git push origin v2.0.0
 
 The free-first branch uses one successful AI provider per matchup by default. The provider chain automatically falls back to the next configured provider when a request fails, is truncated, or returns invalid analysis. It does not spend tokens querying every configured provider for an ensemble by default.
 
-The compact free-tier workbook targets at least three ranked verified player props and three verified anytime-touchdown candidates when evidence supports them; evidence-limited matchups are marked DEGRADED with the supported subset and shortfall disclosed. It also includes material injury/news impact and source links. It omits sneaky props and underdog/upset watch. The single optional game-level recommendation is restricted to full-game moneyline, spread, or total markets; first-half and first-quarter markets are excluded.
+The compact free-tier workbook targets at least five ranked verified player props and three verified anytime-touchdown candidates when evidence supports them; evidence-limited matchups are marked DEGRADED with the supported subset and shortfall disclosed. It also includes material injury/news impact and source links. It omits sneaky props and underdog/upset watch. The single optional game-level recommendation is restricted to full-game moneyline, spread, or total markets; first-half and first-quarter markets are excluded.
 
 To opt into the more expensive multi-provider ensemble when desired, set `BETTING_AI_ENSEMBLE=1` before launching. Without that setting, configured providers remain available as automatic fallbacks. The research prompt budget is capped at 24,000 characters, while prioritizing verified quotes, injury/news, and balanced player usage evidence.
 
@@ -214,7 +214,7 @@ This exports `NFL_Research_History.xlsx` without changing the weekly workbook or
 ### College football (experimental)
 
 The College football option is separate from NFL and limits each run to 16
-games with at least one ESPN-ranked Top 25 team. CFP games and matchups with
+games, by default with at least one ESPN-ranked Top 25 team. CFP games and matchups with
 two ranked teams receive selection priority before kickoff ordering. All dates
 are Eastern. Use the sport and date controls in the GUI, or:
 
@@ -227,6 +227,7 @@ python main.py --no-gui --sport college --date 2027-01-01 --cfp-only --no-odds-a
 python main.py --no-gui --sport college --date 2027-01-01 --cfp-only
 ```
 
+The GUI's **Top 25 Rankings Only** checkbox is checked by default. Uncheck it to include unranked FBS games (still capped at 16), or pass `--all-college-games` on the CLI.
 Omit `--cfp-only` for all ranked games on the date, or omit `--date` for the
 next seven Eastern calendar days. `--matchup` can further narrow the selection.
 The spreadsheet is `CFB_Matchups.xlsx`, with a separate log and cache.
@@ -243,3 +244,117 @@ cache reuse are not yet implemented.
 The Odds API uses `americanfootball_ncaaf` and discovers available markets before
 requesting them, protecting the same account reserve as NFL. Availability varies
 by event and sportsbook; no missing quote is classified as verified.
+
+## Unified football launcher and sportsbook history (experimental)
+
+Run from a source checkout with the existing Python virtual environment:
+```sh
+python unified_gui.py
+```
+The wizard chooses free/research or paid Gold Standard, configures keys via the
+OS keychain or environment, lets you check NFL/college football and then the
+specific pregame games. Up to 16 events total; the college Top 25 filter defaults to on. NBA, college basketball and hockey are future placeholders. Free mode
+disables the OpenAI paid fallback. Disabling AI uses the existing deterministic
+no-Odds research engine. Odds API is off by default; enabling it uses the
+existing reserve and quota protections. Loading schedules spends neither AI
+nor Odds API credits. Paid AI uses the existing web-assisted OpenAI engine in
+`paid_engine/`; its output and cache remain separate. College paid analysis is
+experimental and permits evidence-driven shortfalls rather than fake picks.
+The source wizard is not yet a packaged desktop release.
+
+The top-right paid estimate uses an editable USD/game planning allowance
+(default $1.50 based on a previous two-game run, not a tariff), or the recent
+median from your own completed usage ledger with user-entered current token
+and web-search pricing. It is not a dollar cap or guarantee. ChatGPT Plus
+does not include OpenAI API credits. A selected slate limits paid analysis
+attempts to its selected games. Independent preparation uses public ESPN and
+optional Odds API, then hands only the selected games to the paid engine.
+
+Each fresh run adds **Sportsbook History** and **Role & Value Watch**. The local
+SQLite archive (~/.betting_spreads/market_history.sqlite3; override with
+BETTING_MARKET_HISTORY_PATH) retains independently captured exact pregame
+player/market/side/line/book/price/source timestamps, with NFL and college
+separated. Repeated identical observations deduplicate. Prior games and earlier
+saved quotes for the current event are labeled historical, not current. Never
+infer a closing line, predictive hit probability or positive expected value
+from these observations. No paid historical Odds API endpoint is used. New
+history begins with the next actual quote capture; the research-only workbook
+cannot reconstruct historical prices. Research-only runs read the archive
+without requesting odds. Explicit CSV imports are labeled user-supplied and
+are not used for automatic threshold anchors.
+```sh
+python market_history.py template market_import.csv
+python market_history.py import market_import.csv
+python market_history.py export market_export.csv
+```
+The watchlist surfaces documented recent workload growth, one-game breakouts,
+named current reporting (review cues, not confirmation), and exact fresh
+prices when present. It excludes out/confirmed-rest players and flags
+questionable or uncertain roles. Observed hits versus implied break-even are
+descriptive, not calibrated winning probabilities. Existing verified
+selection eligibility is preserved; prior-event reference lines can inform
+research-only thresholds but never become verified quotes. The paid Gold
+Standard still performs its original fresh web research and retains the NFL
+sections, including sneaky props. College outcome grading is not yet enabled
+in the existing NFL-specific results trackers; both sports have the shared
+market archive.
+
+For standalone testing:
+```sh
+python -m unittest discover -s tests -q
+(cd paid_engine && python -m unittest discover -s tests -q)
+```
+
+## Research line accuracy
+Both sports now target five player props and three TD candidates. Each research
+threshold is preselected before evaluating sides: a plausible independently
+archived same-event line, then a prior-event reference, otherwise a conservative
+season/recent median reference. These are not live quotes. An Under is only
+line-eligible at a sportsbook line equal to or above the threshold; an Over
+is only line-eligible at a line equal to or below the threshold. A worse line
+is a pass. Price and availability must still be verified. No fixed Over/Under
+ratio is imposed. The log records the distribution for diagnosis. Historical
+records cannot restore prices that were never captured. Five verified free-tier
+selections may require additional supplemental market discovery; reserve and
+quota protections remain in effect.
+
+
+### NFL late-season contract incentive watch
+
+For regular-season Weeks 15–18, fresh NFL research checks current public
+team/player reports for explicit remaining contract bonus milestones. The
+unified free and paid launcher add at most two public RSS requests per
+selected matchup; no separate AI or Odds API request is made for this feature.
+The paid analyst also has an explicit current-week web-research task in its
+existing request (web-tool/token usage may vary). College and postseason
+matchups do not use this NFL contract-incentive rule.
+
+The matchup workbook shows **Late-Season Contract Incentive Watch** with
+reported requirements, publication date, source links, and independent
+season/recent usage where available. Missing or conflicting reports do not
+establish a contract term or a bet. Research-only AI options may use a matching
+eligible incentive factor; the no-AI market choice uses it only after ordinary
+historical/line checks. A report is never a direct probability adjustment,
+a reason to alter a sportsbook threshold, or permission to bypass roster,
+availability, normal usage or exact-quote validation. One offensive touchdown
+is distinct from a passing touchdown. The tracker does not infer the contract,
+a coach's plan, or current odds from a reported bonus. News feeds are limited to
+explicit dated named reports; absence of a result is not absence of a bonus.
+Use a fresh run rather than cached output to retrieve current reporting.
+
+Contract incentive reports preserve initials and suffixes in player names.
+Only a dated accomplishment with a matching statistic and identifiable
+bonus amount can supersede an older remaining-stat report. Reports with
+additional statistical requirements are excluded from single-market context.
+
+Role & Value Watch requires both a real market-update timestamp and a
+recent retrieval before displaying a price as current. The age is checked
+again at prompt/workbook consumption: observations over 15 minutes old or
+market updates over one hour old are not current, and price-derived
+comparisons are cleared. Old undated watch rows remain research-only.
+
+Matchup cache keys use sport, event ID and normalized UTC kickoff for
+identified events. Older display-date-based files remain on disk but are
+not automatically reused for identified events; obtain fresh analysis for
+selected games. A refresh-incomplete run may see these old entries as
+missing, so keep the selected slate and paid request cap small.

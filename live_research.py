@@ -17,6 +17,7 @@ from typing import Any
 import certifi
 from game_weather import preserve_game_info
 from late_season import is_late_season, build_late_season_context
+from contract_incentives import collect_context as collect_incentive_context
 
 HEADERS = {"User-Agent": "Betting-Spreads/3.0 (independent NFL research)"}
 
@@ -1355,12 +1356,14 @@ def _collect_independent_news(team_names: list[str], max_items: int = 8) -> tupl
         return [], []
     search_terms = [
         f"({query}) NFL injury practice report starters",
+        f"({query}) NFL replacement starter snaps targets role suspension absence",
         f"({query}) NFL offensive coordinator player usage matchup",
     ]
     articles: list[dict[str, str]] = []
     sources: list[dict[str, str]] = []
     seen_urls: set[str] = set()
     for term in search_terms:
+        before = len(articles)
         url = "https://news.google.com/rss/search?q=" + urllib.parse.quote(term + " when:7d") + "&hl=en-US&gl=US&ceid=US:en"
         try:
             request = urllib.request.Request(url, headers=HEADERS)
@@ -1384,6 +1387,8 @@ def _collect_independent_news(team_names: list[str], max_items: int = 8) -> tupl
                 sources.append({"title": title[:180], "url": link})
                 if len(articles) >= max_items:
                     return articles, sources
+                if len(articles)-before >= max(1,max_items//len(search_terms)):
+                    break
         except Exception:
             continue
     return articles, sources
@@ -2161,6 +2166,7 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
         )
 
     starter_rest_context = []
+    contract_incentive_context = {}
     if is_late_season(game):
         standings, standings_url = {}, ""
         try:
@@ -2182,6 +2188,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
                                 "url": report["url"]})
         news_sections.append("LATE-SEASON STARTER REST / PLAYOFF CONTEXT: " +
                              json.dumps(starter_rest_context, ensure_ascii=False, separators=(",", ":")))
+        contract_incentive_context = collect_incentive_context(game, selected_player_candidates, late_articles, team_recent_results)
+        for report in contract_incentive_context.get("reports", []):
+            sources.append({"title": f"Reported contract incentive — {report['player']}", "url": report["url"]})
 
     # Player usage is essential for prop/TD evaluation. Keep it ahead of injury
     # context so prompt trimming cannot silently remove one team's game logs.
@@ -2207,7 +2216,9 @@ def collect_game_research(game: dict[str, Any]) -> dict[str, Any]:
     return {
         "research_text": "\n\n".join(sections),
         "news_evidence_text": "\n\n".join(news_sections),
+        "role_news": [a for values in news_articles_by_team.values() for a in values] + relevant_schefter + independent_articles,
         "starter_rest_context": starter_rest_context,
+        "contract_incentive_context": contract_incentive_context,
         "sources": unique,
         "rosters": rosters,
         "injury_statuses": injury_statuses,

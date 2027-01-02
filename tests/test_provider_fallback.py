@@ -39,6 +39,64 @@ def valid_analysis():
 
 class ProviderFallbackTests(unittest.TestCase):
 
+    def test_verified_provider_preference_is_run_local_and_respects_overrides(self):
+        import ai_providers as module
+        self.addCleanup(module.reset_provider_run_state)
+        module.reset_provider_run_state()
+        providers = [(module.PROVIDERS[name], "test") for name in ("gemini", "groq", "nvidia")]
+        with patch.dict("os.environ", {"AI_PROVIDER_ORDER": "", "BETTING_AI_ENSEMBLE": "0"}), \
+             patch.object(module, "ensure_configured", return_value=providers), \
+             patch.object(module, "_call_provider", return_value={"summary": "ok"}):
+            self.assertEqual(generate_json("system", "user")[1], "gemini")
+            module.remember_verified_provider("nvidia")
+            self.assertEqual(generate_json("system", "user")[1], "nvidia")
+            self.assertEqual(generate_json("system", "user", compact_research=True)[1], "gemini")
+            with patch.dict("os.environ", {"AI_PROVIDER_ORDER": "gemini"}):
+                self.assertEqual(generate_json("system", "user")[1], "gemini")
+            module.reset_provider_run_state()
+            self.assertEqual(generate_json("system", "user")[1], "gemini")
+
+    def test_verified_provider_preference_preserves_fallback(self):
+        import ai_providers as module
+        self.addCleanup(module.reset_provider_run_state)
+        module.remember_verified_provider("nvidia")
+        providers = [(module.PROVIDERS[name], "test") for name in ("gemini", "nvidia")]
+        with patch.dict("os.environ", {"AI_PROVIDER_ORDER": "", "BETTING_AI_ENSEMBLE": "0"}), \
+             patch.object(module, "ensure_configured", return_value=providers), \
+             patch.object(module, "_call_provider", side_effect=[module.IncompleteResponseError("length"), {"ok": True}]):
+            self.assertEqual(generate_json("system", "user")[1], "gemini")
+
+    def test_verified_output_limits_and_actual_gemini_truncation_diagnostic(self):
+        import ai_providers as module
+        for compact, expected_gemini, expected_router in ((False, 6000, 3200), (True, 3500, 1400)):
+            with patch.dict("os.environ", {}):
+                import os
+                os.environ.pop("GEMINI_MAX_OUTPUT_TOKENS", None)
+                os.environ.pop("OPENROUTER_MAX_COMPLETION_TOKENS", None)
+                with patch.object(module, "_request_json", return_value={"candidates": [{"finishReason": "MAX_TOKENS"}]}) as request:
+                    with self.assertRaisesRegex(module.IncompleteResponseError, f"output limit={expected_gemini}"):
+                        _call_provider(module.PROVIDERS["gemini"], "test", "system", "user", compact_research=compact)
+                    self.assertEqual(request.call_args.args[1]["generationConfig"]["maxOutputTokens"], expected_gemini)
+                with patch.object(module, "_request_json", return_value={"choices": [{"finish_reason": "length"}]}) as request:
+                    with self.assertRaisesRegex(module.IncompleteResponseError, f"output limit={expected_router}"):
+                        _call_provider(module.PROVIDERS["openrouter"], "test", "system", "user", compact_research=compact)
+                    self.assertEqual(request.call_args.args[1]["max_completion_tokens"], expected_router)
+
+    def test_groq_correction_retry_must_fit_token_budget(self):
+        import ai_providers as module
+        providers = [(module.PROVIDERS[name], "test") for name in ("groq", "nvidia")]
+        def validate(data):
+            if not data.get("ok"):
+                raise RuntimeError("invalid " + "x"*700)
+        failures = []
+        with patch.object(module, "ensure_configured", return_value=providers), \
+             patch.object(module, "_call_provider", side_effect=[{}, {"ok": True}]) as call, \
+             patch.object(module.time, "sleep"), \
+             patch.dict("os.environ", {"AI_PROVIDER_ORDER": "groq", "GROQ_MAX_COMPLETION_TOKENS": "1600"}):
+            self.assertEqual(generate_json("system", "x"*16900, validator=validate, failure_log=failures)[1], "nvidia")
+            self.assertEqual([c.args[0].name for c in call.call_args_list], ["groq", "nvidia"])
+            self.assertTrue(any("validation retry skipped" in msg for msg in failures))
+
     def test_provider_order_override_does_not_exclude_other_configured_models(self):
         keys = {"groq": "groq-key", "gemini": "gemini-key", "nvidia": "nvidia-key"}
         with patch.dict("os.environ", {"AI_PROVIDER_ORDER": "groq"}), patch(
@@ -522,10 +580,11 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertEqual(names, ["Player One", "Player Two"])
 
     def test_research_is_available_without_event_id_or_ai_key(self):
-        result = collect_game_research({
-            "Away Team": "Away", "Home Team": "Home", "Game Date (ET)": "Sunday",
-            "Betting Line": "Unavailable",
-        })
+        with patch("live_research._collect_independent_news", return_value=([], [])):
+            result = collect_game_research({
+                "Away Team": "Away", "Home Team": "Home", "Game Date (ET)": "Sunday",
+                "Betting Line": "Unavailable",
+            })
         self.assertIn("No ESPN event ID", result["research_text"])
         self.assertTrue(result["sources"])
 
@@ -774,7 +833,7 @@ class ProviderFallbackTests(unittest.TestCase):
         prompt_factory = generate.call_args.kwargs["prompt_factory"]
         system_prompt, user_prompt = prompt_factory("gemini")
         self.assertIn("Target three ranked VERIFIED PLAYER PROPS when at least three exact", system_prompt)
-        self.assertIn("Target three ranked PLAYER PROPS when at least three exact", user_prompt)
+        self.assertIn("Target five ranked PLAYER PROPS when at least five exact", user_prompt)
         self.assertIn("Every returned pick must match an exact supplied Odds API player", user_prompt)
         self.assertIn("Do not produce any game-level recommendation", user_prompt)
         self.assertNotIn("Model-only leans remain separate", user_prompt)

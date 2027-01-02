@@ -21,11 +21,19 @@ PROVIDER_ORDER = ("gemini", "groq", "openrouter", "nvidia")  # Ordered fallback 
 _SKIP_PROVIDER_FOR_RUN: set[str] = set()
 _CONFIGURED_PROVIDERS_CACHE: list[tuple["Provider", str]] | None = None
 _PROVIDER_USAGE: dict[str, dict[str, int]] = {}
+_PREFERRED_VERIFIED_PROVIDER: str | None = None
+
+def remember_verified_provider(name: str) -> None:
+    """Prefer a successful free provider only after all verified output checks pass."""
+    global _PREFERRED_VERIFIED_PROVIDER
+    if name in PROVIDER_ORDER:
+        _PREFERRED_VERIFIED_PROVIDER = name
 
 
 def reset_provider_run_state() -> None:
     """Allow all configured providers to be tried in a new analysis run."""
-    global _CONFIGURED_PROVIDERS_CACHE
+    global _CONFIGURED_PROVIDERS_CACHE, _PREFERRED_VERIFIED_PROVIDER
+    _PREFERRED_VERIFIED_PROVIDER = None
     _SKIP_PROVIDER_FOR_RUN.clear()
     _CONFIGURED_PROVIDERS_CACHE = None
     _PROVIDER_USAGE.clear()
@@ -279,7 +287,7 @@ def _record_provider_response(provider: Provider, result: dict[str, Any]) -> Non
         usage["completion_tokens"] += int(completion_tokens)
 
 def _call_provider(
-    provider: Provider, key: str, system_prompt: str, user_prompt: str
+    provider: Provider, key: str, system_prompt: str, user_prompt: str, *, compact_research: bool = False
 ) -> dict[str, Any]:
     model = os.environ.get(f"{provider.name.upper()}_MODEL", provider.default_model)
     _record_provider_request(provider, system_prompt, user_prompt)
@@ -289,7 +297,7 @@ def _call_provider(
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": 3500},
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": max(256, min(int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS", "3500" if compact_research else "6000")), 8192))},
         }
         result = _request_json(url, payload, {})
     else:
@@ -323,6 +331,8 @@ def _call_provider(
                 payload["max_completion_tokens"] = max(
                     256, min(int(os.environ.get("GROQ_MAX_COMPLETION_TOKENS", "1600")), 1600)
                 )
+            elif provider.name == "openrouter":
+                payload["max_completion_tokens"] = max(256, min(int(os.environ.get("OPENROUTER_MAX_COMPLETION_TOKENS", "1400" if compact_research else "3200")), 4096))
             else:
                 payload["max_completion_tokens"] = 1400
             payload["response_format"] = {"type": "json_object"}
@@ -358,7 +368,8 @@ def _call_provider(
         choices = result.get("choices") or []
         finish_reason = choices[0].get("finish_reason", "") if choices else ""
         truncated = str(finish_reason).lower() in {"length", "max_tokens"}
-    limit = payload.get("max_tokens", payload.get("max_completion_tokens"))
+    limit = (payload["generationConfig"]["maxOutputTokens"] if provider.style == "gemini"
+             else payload.get("max_tokens", payload.get("max_completion_tokens")))
     if provider.name == "nvidia" and not finish_reason and isinstance(limit, int):
         # Some compatible gateways omit finish_reason. If usage exactly reaches
         # max_tokens, treat the response as truncated rather than retrying blindly.
@@ -390,6 +401,10 @@ def generate_json(
         if item[0].name not in _SKIP_PROVIDER_FOR_RUN
         and (provider_filter is None or item[0].name == provider_filter)
     ]
+    if (not compact_research and provider_filter is None and _PREFERRED_VERIFIED_PROVIDER
+            and not os.environ.get("AI_PROVIDER_ORDER", "").strip()
+            and os.environ.get("BETTING_AI_ENSEMBLE", "0").strip() != "1"):
+        configured.sort(key=lambda item: item[0].name != _PREFERRED_VERIFIED_PROVIDER)
     if not configured:
         raise RuntimeError("No configured AI providers remain available for this run. Check API keys and quotas.")
 
@@ -416,7 +431,11 @@ def generate_json(
         request_user_prompt = provider_user
         for attempt in range(2 if compact_research else 3):
             try:
-                result = _call_provider(provider, key, provider_system, request_user_prompt)
+                if provider.name == "groq" and _estimate_prompt_tokens(provider_system, request_user_prompt) + output_tokens > 6500:
+                    failures.append("groq: validation retry skipped by local TPM preflight (6,500-token safety budget).")
+                    break
+                result = _call_provider(provider, key, provider_system, request_user_prompt,
+                                        **({"compact_research": True} if compact_research else {}))
                 if not isinstance(result, dict):
                     raise RuntimeError("The AI response was not a JSON object.")
                 if validator is not None:

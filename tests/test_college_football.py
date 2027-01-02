@@ -36,6 +36,19 @@ class CollegeSlateTests(unittest.TestCase):
         self.assertTrue(all(g["sport"] == "college" for g in games))
         self.assertIsNone(games[1]["home_rank"])
 
+    def test_regular_season_ranked_filter_and_explicit_unranked_opt_out(self):
+        payload = {"season": {"year": 2026}, "events": [
+            event(1, (12, 99), cfp_game=False), event(2, (99, 99), cfp_game=False),
+            event(3, (1, 2)),
+        ]}
+        with patch.object(cfb, "_get_json", return_value=payload):
+            ranked, _, _ = cfb.fetch_college_games(date(2027, 1, 1))
+            all_games, _, _ = cfb.fetch_college_games(date(2027, 1, 1), top25_only=False)
+            playoff, _, _ = cfb.fetch_college_games(date(2027, 1, 1), True)
+        self.assertEqual({g["event_id"] for g in ranked}, {"1", "3"})
+        self.assertEqual({g["event_id"] for g in all_games}, {"1", "2", "3"})
+        self.assertEqual({g["event_id"] for g in playoff}, {"3"})
+
     def test_cap_and_prefer_ranked_matchups(self):
         events = [event(i, (25, 99), cfp_game=False) for i in range(25)]
         events.append(event(99, (1, 2)))

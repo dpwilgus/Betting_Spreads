@@ -20,6 +20,13 @@ from live_research import (
 
 class LiveResearchTests(unittest.TestCase):
 
+    def setUp(self):
+        # These tests use supplied ESPN fixtures; avoid live RSS requests and
+        # timing-dependent headlines. Test role/news parsing separately.
+        rss = patch("live_research._collect_independent_news", return_value=([], []))
+        rss.start()
+        self.addCleanup(rss.stop)
+
     def test_dated_team_news_confirms_starting_qb_without_injury_report(self):
         result = _confirmed_starting_qb_news("Tyler Shough", [{
             "headline": "Saints name Tyler Shough to start Sunday",
@@ -589,6 +596,7 @@ class LiveResearchTests(unittest.TestCase):
         ):
             result = collect_game_research({
                 "event_id": "event-1",
+                "season": 2026,  # NFL season is not the current UTC calendar year.
                 "Away Team": "Away",
                 "Home Team": "Home",
                 "away_team_id": "1",

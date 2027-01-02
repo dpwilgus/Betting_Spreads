@@ -148,16 +148,16 @@ def select_sport_gui():
     root.geometry("480x330")
     sport = tk.StringVar(value="nfl")
     day = tk.StringVar(value="")
-    cfp = tk.BooleanVar(value=False)
+    top25 = tk.BooleanVar(value=True)
     odds = tk.BooleanVar(value=False)
     ai = tk.BooleanVar(value=True)
     result = []
     tk.Label(root, text="Choose football league", font=("Arial", 15, "bold")).pack(pady=10)
     tk.Radiobutton(root, text="NFL", value="nfl", variable=sport).pack(anchor="w", padx=20)
-    tk.Radiobutton(root, text="College football — Top 25 (maximum 16 games)", value="college", variable=sport).pack(anchor="w", padx=20)
+    tk.Radiobutton(root, text="College football (maximum 16 games)", value="college", variable=sport).pack(anchor="w", padx=20)
     tk.Label(root, text="College slate date (YYYY-MM-DD; blank = next 7 days)").pack(pady=(12, 0))
     tk.Entry(root, textvariable=day).pack()
-    tk.Checkbutton(root, text="College Football Playoff only", variable=cfp).pack(anchor="w", padx=20)
+    tk.Checkbutton(root, text="Top 25 Rankings Only", variable=top25).pack(anchor="w", padx=20)
     tk.Checkbutton(root, text="Use Odds API (may consume credits)", variable=odds).pack(anchor="w", padx=20)
     tk.Checkbutton(root, text="Use AI analysis", variable=ai).pack(anchor="w", padx=20)
     def submit():
@@ -165,7 +165,7 @@ def select_sport_gui():
             selected = date.fromisoformat(day.get().strip()) if day.get().strip() and sport.get() == "college" else None
             if odds.get() and not ai.get():
                 raise ValueError("Verified mode requires AI. Uncheck Odds API for no-AI research.")
-            result.append((sport.get(), selected, cfp.get() if sport.get() == "college" else False, not odds.get(), not ai.get()))
+            result.append((sport.get(), selected, top25.get(), not odds.get(), not ai.get()))
             root.destroy()
         except ValueError as exc:
             messagebox.showerror("Invalid selection", str(exc), parent=root)

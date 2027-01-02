@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+from statistics import median
 from typing import Any
 
 
@@ -95,6 +96,9 @@ def _touchdown_profile(usage: dict, position: str, college: bool = False) -> dic
     # A scoring candidate must have current workload. A high-volume non-scorer
     # is a lower-tier watch candidate, never presented as a demonstrated scorer.
     volume = min(season_volume, recent_volume)
+    if (total > 0 and len(volume_games) >= 3 and recent_volume >= max(minimum,season_volume*1.25,season_volume+1)
+            and sum(v >= minimum for v in volume_games) >= 2):
+        volume = recent_volume
     if position == "QB":
         eligible = total >= 2 and volume >= minimum
     else:
@@ -185,7 +189,13 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 if college and workload == "receivingTargets" and workload not in (usage.get("season") or {}):
                     workload, minimum = "receptions", 2
                 volume = _stats(usage, workload)
-                if not values or not volume or min(volume[0], sum(volume[1]) / 3) < minimum:
+                if not values or not volume:
+                    continue
+                recent_volume = sum(volume[1]) / 3
+                established = min(volume[0], recent_volume) >= minimum
+                expanded_role = (recent_volume >= max(minimum, volume[0]*1.25, volume[0]+1)
+                                 and sum(v >= minimum for v in volume[1]) >= 2)
+                if not established and not expanded_role:
                     continue
                 if values[0] <= 0:
                     continue
@@ -201,6 +211,19 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
             for market in markets:
                 workload = workload_keys[market]
                 workload_stats[workload] = _stats(usage, workload)
+            # One newest independently archived previous-event line per market,
+            # selected before examining outcomes. Ignore user-imported quotes
+            # for automatic threshold construction.
+            anchors = {}
+            for market in markets:
+                observations = [q for q in research.get("market_history_rows", [])
+                    if q.get("team")==team and q.get("player_key")==key and q.get("market")==market
+                    and q.get("origin")=="odds_api"
+                    and number(q.get("point")) is not None]
+                latest = max(observations,key=lambda q:(q.get("event_id")==str(research.get("market_event_id")),q["observed_at"]),default=None)
+                if latest:
+                    anchors[market] = {**latest, "same_event":latest.get("event_id")==str(research.get("market_event_id"))}
+            watches = [w for w in research.get("role_value_watch",[]) if w.get("team")==team and name_key(w.get("player"))==key]
             rows.append({
                 "team": team, "player": player, "position": position,
                 "games": usage["games_available"], "availability": "; ".join(labels) or "No designation found; not confirmed active",
@@ -208,6 +231,9 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
                 "workload_minima": workload_minima, "td": td, "college": college,
                 "source": sources[key], "rest_risk": rest_risk(rest_context, team, player),
                 "reason": str(candidate.get("research_reason") or "")[:180],
+                "market_anchors": anchors, "value_watches": watches,
+                "contract_incentives": [r for r in (research.get("contract_incentive_context") or {}).get("reports", [])
+                                        if r.get("eligible") and r.get("team")==team and name_key(r.get("player"))==key],
             })
         # Favor established, current workloads and retain deterministic order.
         rows.sort(key=lambda r: (
@@ -224,12 +250,48 @@ def evidence_rows(research: dict, usage_by_player: dict, teams: tuple[str, str])
     return balanced
 
 
-def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) -> list[dict]:
+def model_reference(row,market):
+    """Preselect an archived reference or cautiously blend season and recent form.
+    This is a model center, not a forecast sportsbook line or prediction.
+    """
+    average,recent=row["markets"][market]
+    anchor=row.get("market_anchors",{}).get(market)
+    original=math.floor(average)+.5
+    # Use a single independently observed reference, never shop for the line
+    # that gives the most historical hits. Same-event saved lines outrank
+    # previous events, but still require a reasonable current role/stat range.
+    if anchor:
+        point=number(anchor.get("point"))
+        if point is not None and point > 0 and point % 1 == .5 and abs(point-original)<=max(2.,average*.35):
+            label="Saved same-event sportsbook reference (not live)" if anchor.get("same_event") else "Archived prior-event reference (not current)"
+            return point,label
+    # Mean alone is vulnerable to skew. Limit the median adjustment to 15%
+    # of season usage, and avoid unstable adjustment in very small seasons.
+    if len(recent)>=3 and row.get("games",0)>=5:
+        adjustment=max(-average*.15,min(average*.15,(median(recent)-average)*.25))
+        return max(.5,math.floor(max(0.,average+adjustment))+.5),"Season + recent median model reference (not sportsbook)"
+    return original,"Season-average model reference (not sportsbook)"
+
+def direction_supported(side, threshold, recent):
+    """Reject strong mean/median conflicts rather than selecting an easy side.
+    A modest conflict is allowed (outliers exist), but cannot outrank agreement.
+    """
+    if len(recent)<3:return False
+    mean=sum(recent)/len(recent)
+    sign=1 if side=="Over" else -1
+    return sign*(mean-threshold)>=-max(1.,threshold*.15)
+
+def direction_agrees(side,threshold,recent):
+    mean=sum(recent)/len(recent)
+    return mean>threshold if side=="Over" else mean<threshold
+
+def historical_picks(rows: list[dict], existing: list[dict], target: int = 5) -> list[dict]:
     """Fill missing slots using observed recent results, NOT a predicted hit probability.
 
     Use a half-point near the season average, rather than lowering a line until
     every game clears it. Require at least two of the last three games on one side.
     """
+    from contract_incentives import aligned
     used = {name_key(pick.get("player_or_team")) for pick in existing}
     result = []
     for row in rows:
@@ -241,22 +303,26 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
         for market, (average, recent) in row["markets"].items():
             # Select one supported market per player; workload markets are
             # secondary choices when recent outcomes support the threshold.
-            threshold = math.floor(average) + 0.5
+            threshold,basis=model_reference(row,market)
+            anchored=bool(row.get("market_anchors",{}).get(market)) and "reference" in basis and ("Saved same-event" in basis or "Archived prior" in basis)
             if threshold <= 0 or any(value < 0 for value in recent) and market == "player_receptions":
                 continue
             over = sum(value > threshold for value in recent)
             side, hits = ("Over", over) if over >= 2 else ("Under", 3 - over)
             recent_average = sum(recent) / 3
+            if not direction_supported(side,threshold,recent):
+                continue
             # Keep the same usage plausibility checks as model props; avoid
             # extreme thresholds in low-volume, discretized markets.
             if side == "Over" and threshold > 1.10 * max(average, recent_average, 0.1):
                 continue
             if side == "Under" and threshold < 0.70 * min(average, recent_average):
                 continue
-            choices.append((hits, market, side, threshold, average, recent_average, recent))
+            incentive = any(aligned(r,row["team"],row["player"],market,side,threshold) for r in row.get("contract_incentives",[]))
+            choices.append((hits, market, side, threshold, average, recent_average, recent, anchored,basis,incentive))
         if not choices:
             continue
-        hits, market, side, threshold, average, recent_average, recent = max(choices, key=lambda c: (c[0], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
+        hits, market, side, threshold, average, recent_average, recent, anchored,basis,incentive = max(choices, key=lambda c: (c[0], direction_agrees(c[2],c[3],c[6]), c[7], c[9], c[1] in {"player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"}))
         label = MARKETS[market][0]
         result.append({
             "market_type": "Player Prop", "player_or_team": row["player"],
@@ -269,10 +335,13 @@ def historical_picks(rows: list[dict], existing: list[dict], target: int = 3) ->
             "statistical_rationale": (
                 f"ESPN: {average:.1f} season / {recent_average:.1f} last 3; "
                 f"recent results {', '.join(f'{v:g}' for v in recent)}; "
-                f"{hits}/3 on this side of the season-average model threshold."
+                f"{hits}/3 on this side of the reference: {basis}."
             ),
             "risk_factors": "Small historical sample; no calibrated probability, matchup adjustment or live price.",
             "research_source": row["source"], "research_origin": "historical_fallback",
+            "threshold_basis": basis, "direction_mean_agrees":direction_agrees(side,threshold,recent),
+            "incentive_aligned": incentive,
+            "line_reference":row.get("market_anchors",{}).get(market) if anchored else None,
             "average_per_game": f"{label.capitalize()}: {average:.1f} season / {recent_average:.1f} last 3",
         })
         used.add(name_key(row["player"]))
@@ -286,6 +355,7 @@ def strong_td_form(profile: dict) -> bool:
 
 def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
     """Rank independent current-season TD candidates, preserving observation counts."""
+    from contract_incentives import aligned
     ranked = []
     seen = set()
     for row in rows:
@@ -331,7 +401,8 @@ def historical_touchdown_candidates(rows: list[dict]) -> list[dict]:
         # Positive scoring evidence outranks volume-only watches; prefer current
         # available roles over questionable designations, then production/usage.
         score = (total > 0, not row.get("rest_risk"), "questionable" not in row["availability"].casefold(), strong_td_form(profile),
-                 rate * 3 + hits / sample + min(profile["recent_opportunities"], 20) * .03)
+                 rate * 3 + hits / sample + min(profile["recent_opportunities"], 20) * .03,
+                 any(aligned(r,row["team"],row["player"],"player_anytime_td","yes") for r in row.get("contract_incentives",[])))
         ranked.append((score, model))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     return [model for _, model in ranked]
