@@ -71,7 +71,7 @@ def run(args,root=ROOT):
             mode="Paid AI" if paid else "Free AI" if ai else "No AI"
             if ai and analysis["provider"]=="Independent research":
                 mode+=" (research fallback)"
-            for p in analysis["picks"]+analysis["goalscorers"]:
+            for p in analysis["picks"]+analysis["goalscorers"]+analysis.get("goal_watch",[]):
                 try:
                     prior=research["prior_lines"].get((p["player_id"],p["market"]),[])
                     p["prior_reference"]="; ".join(f"{q['kickoff'][:10]}: {q['side']} {q['point'] if q['point'] is not None else ''}, {q['price']:+d} {q['sportsbook']}" for q in prior[:3]) or "No earlier captured lines"
@@ -81,6 +81,9 @@ def run(args,root=ROOT):
             except Exception as exc:research["gaps"].append(f"NHL history write unavailable ({type(exc).__name__}).")
             entries.append((g,research,analysis,quotes,status))
             print(f"  {len(analysis['picks'])}/5 props, {len(analysis['goalscorers'])}/3 goalscorers; {analysis['provider']}; {status}")
+            if analysis.get("option_audit"):
+                audit=analysis["option_audit"]
+                print(f"  Model v{analysis['model_version']}: qualifying options {audit['over']} Over / {audit['under']} Under; {audit['goals']} goal candidates.")
         except Exception as exc:
             failed+=1;print(f"  Matchup failed ({type(exc).__name__}); no guesses substituted.")
     if not entries:

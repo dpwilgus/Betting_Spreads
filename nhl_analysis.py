@@ -15,14 +15,18 @@ import certifi
 from nhl_research import GOAL, MARKETS, is_pregame
 from nhl_odds import fresh, break_even
 
+MODEL_VERSION=2
 PROP_TARGET=5
 GOAL_TARGET=3
 MIN_VOLUME={"shots":1.0,"points":.25,"assists":.2,"blockedShots":.75,"powerPlayPoints":.15}
+# Unpriced ideas need evidence of a genuine regularly relevant market. These
+# are conservative heuristic gates, not claims about sportsbook availability.
+RESEARCH_VOLUME={"shots":1.5,"points":.45,"assists":.35,"blockedShots":1.0,"powerPlayPoints":.25}
 SYSTEM=("You are an evidence-led NHL matchup analyst. Select only supplied candidate IDs. "
         "Each candidate is a complete player, market, side and threshold with independent logs. "
-        "Compare recent and season production, opponent/team form, role and price where supplied. "
+        "Compare recent five/ten game production, streaks, shot volume, ice time, opponent/team form, role and price where supplied. "
         "Never invent a player, price, line, availability or statistic. Historical frequencies "
-        "are not calibrated probabilities. Prefer distinct players, do not force counts or a side. "
+        "are not calibrated probabilities. Do not favor trivial low-opportunity unders; consider actual role and comparable line. Prefer distinct players, do not force counts or a side. "
         "Anytime goal scorer is a separate category (own goal, not assist or shootout goal).")
 OUTPUT=("Return JSON only: {\"props\":[\"P1\"],\"goalscorers\":[\"G1\"],\"context\":\"brief matchup interpretation\"}. "
         "Select up to five props and three different goalscorers; do not select contradictory sides. "
@@ -44,35 +48,153 @@ def _sample(values,side,point):
     return sum(v>point if side=="over" else v<point for v in values),len(values)-push,push
 
 
-def _candidate(p,market,label,field,side,point,quote=None):
+def _known(logs,field):
+    return [r["stats"][field] for r in logs if r["stats"].get(field) is not None]
+
+
+def _avg(values):
+    return round(mean(values),3) if values else None
+
+
+def _streak(logs,field):
+    count=0
+    for row in logs:
+        value=row["stats"].get(field)
+        if value is None or value<=0:break
+        count+=1
+    return count
+
+
+def _profile(p,research):
+    logs=p["logs"];five=logs[:5];ten=logs[:10];previous=logs[5:10]
+    paired=[(row["stats"]["goals"],row["stats"]["shots"]) for row in logs
+            if row["stats"].get("goals") is not None and row["stats"].get("shots") is not None
+            and row["stats"]["goals"]<=row["stats"]["shots"]]
+    # Stabilized conversion proxy; not an NHL league-average claim. It
+    # shrinks small samples toward an explicit 10% heuristic assumption.
+    shots=sum(s for _,s in paired);scored=sum(g for g,_ in paired)
+    season_conversion=(scored/shots) if shots else None
+    conversion=(scored+2)/(shots+20) if paired else None
+    s5=_known(five,"shots");s10=_known(ten,"shots")
+    opp=next((v for team,v in research.get("form",{}).items() if team!=p["team"]),{}) or {}
+    own=research.get("form",{}).get(p["team"],{}) or {}
+    goals5=_known(five,"goals");goals10=_known(ten,"goals")
+    pp5=_known(five,"powerPlayPoints")
+    minutes5=[r["minutes"] for r in five if r.get("minutes") is not None]
+    minutes_prev=[r["minutes"] for r in previous if r.get("minutes") is not None]
+    pp_minutes=[r["pp_minutes"] for r in five if r.get("pp_minutes") is not None]
+    shot_proxy=None
+    if conversion is not None and len(s5)>=3 and len(s10)>=5:
+        shot_proxy=1-math.exp(-(.6*mean(s5)+.4*mean(s10))*conversion)
+    return {"goals_5":sum(goals5),"goals_10":sum(goals10),"goal_games_5":sum(v>0 for v in goals5),
+            "goal_games_10":sum(v>0 for v in goals10),"goal_sample_5":len(goals5),"goal_sample_10":len(goals10),
+            "goal_streak":_streak(logs,"goals"),"point_streak":_streak(logs,"points"),
+            "shots_5":_avg(s5) if len(s5)>=3 else None,"shots_10":_avg(s10) if len(s10)>=5 else None,
+            "shots_prev5":_avg(_known(previous,"shots")) if len(_known(previous,"shots"))>=3 else None,
+            "season_shooting_pct":round(season_conversion,4) if season_conversion is not None else None,
+            "shot_goal_proxy":round(shot_proxy,4) if shot_proxy is not None else None,
+            "toi_5":_avg(minutes5) if len(minutes5)>=3 else None,"toi_prev5":_avg(minutes_prev) if len(minutes_prev)>=3 else None,
+            "pp_toi_5":_avg(pp_minutes) if len(pp_minutes)>=3 else None,
+            "pp_points_5":sum(pp5) if len(pp5)>=3 else None,
+            "opponent_ga":opp.get("goals_against"),"opponent_season_ga":opp.get("season_goals_against"),
+            "opponent_shots_against":opp.get("shots_against"),"opponent_shots_for":opp.get("shots_for"),
+            "opponent_shots_games":opp.get("shots_games"),"opponent_games":opp.get("games"),
+            "own_gf":own.get("goals_for"),"own_season_gf":own.get("season_goals_for")}
+
+
+def _limit(value,cap):
+    return max(-cap,min(cap,value))
+
+
+def _context_adjustment(profile,field,side):
+    # Modest direction-specific context; recent team form is small-sample.
+    sign=-1 if side=="under" else 1
+    adjustment=0.0
+    if field in {"goals","points","assists","powerPlayPoints"} and (profile["opponent_games"] or 0)>=3:
+        a,b=profile["opponent_ga"],profile["opponent_season_ga"]
+        if a is not None and b is not None:
+            adjustment+=_limit((a-b)*.025,.035)
+    if field in {"goals","points","assists"} and profile["own_gf"] is not None and profile["own_season_gf"] is not None:
+        adjustment+=_limit((profile["own_gf"]-profile["own_season_gf"])*.012,.02)
+    if (profile["opponent_shots_games"] or 0)>=3 and field in {"shots","goals","blockedShots"}:
+        volume=profile["opponent_shots_for"] if field=="blockedShots" else profile["opponent_shots_against"]
+        # 30 is an explicit neutral heuristic, not a claimed league average.
+        if volume is not None:adjustment+=_limit((volume-30)*.004,.025)
+    if field in {"shots","goals"} and profile["shots_5"] is not None and profile["shots_prev5"] is not None:
+        adjustment+=_limit((profile["shots_5"]-profile["shots_prev5"])*.025,.04)
+    if profile["toi_5"] is not None and profile["toi_prev5"] is not None:
+        adjustment+=_limit((profile["toi_5"]-profile["toi_prev5"])*.012,.035)
+    return sign*_limit(adjustment,.07)
+
+
+def _research_market_ok(field,season,recent10,point,side,profile):
+    # A near-zero stat can look almost certain to go under a fabricated 0.5
+    # line. With neither a current nor historical line, demand a meaningful
+    # role and a nontrivial season distribution around the one model anchor.
+    if mean(season)<RESEARCH_VOLUME[field] or len(recent10)<5:
+        return False
+    if sum(v>0 for v in season)/len(season)<.25:
+        return False
+    if field=="powerPlayPoints" and (
+        profile["pp_toi_5"] is None or profile["pp_toi_5"]<1.0
+    ) and (mean(season)<.35 or sum(v>0 for v in recent10)<3):
+        return False
+    sh,sd,_=_sample(season,side,point)
+    return sd>=5 and .5<=sh/sd<=.85
+
+
+def _candidate(p,market,label,field,side,point,quote=None,*,profile=None,anchored=False):
+    profile=profile or _profile(p,{})
     season,recent=_series(p,field)
-    if len(season)<5 or len(recent)<3:
+    recent10=_known(p["logs"][:10],field)
+    if len(season)<5 or len(recent)<3 or len(recent10)<5:
         return None
     if market==GOAL:
-        if not any(v>0 for v in season) or not (any(v>0 for v in recent) or mean(season)>=.2):
+        if not any(v>0 for v in season) or not (any(v>0 for v in recent10) or mean(season)>=.2):
             return None
-        shots,_=_series(p,"shots")
-        if not shots or mean(shots)<.75:
+        if profile["shots_5"] is None or profile["shots_5"]<1.0 or profile["shot_goal_proxy"] is None:
             return None
     elif max(mean(season),mean(recent))<MIN_VOLUME[field]:
         return None
-    sh,sd,sp=_sample(season,side,point);rh,rd,rp=_sample(recent,side,point)
-    if sd<5 or rd<3:
+    elif not quote and not anchored and not _research_market_ok(field,season,recent10,point,side,profile):
         return None
-    if market!=GOAL and (sh/sd<.5 or rh/rd<.6):
+    sh,sd,sp=_sample(season,side,point);rh,rd,rp=_sample(recent,side,point)
+    th,td,tp=_sample(recent10,side,point)
+    if sd<5 or rd<3 or td<5:
+        return None
+    if market!=GOAL and (sh/sd<.5 or rh/rd<.6 or th/td<.5):
         return None
     rate=.6*sh/sd+.4*rh/rd
     be=break_even(quote["price"]) if quote else None
-    # Empirical support, not a calibrated hit probability or EV calculation.
-    # Price gap is a modest tie-breaker only.
-    score=rate+(.12*max(-.5,min(.5,rate-be)) if be is not None else 0)
-    minutes=[r["minutes"] for r in p["logs"][:5] if r.get("minutes") is not None]
-    return {"recent_toi":round(mean(minutes),2) if minutes else None,"player_id":p["id"],"player":p["player"],"team":p["team"],"position":p["position"],
+    # Recent-ten and earlier-season samples are nonoverlapping for ranking.
+    old_hits,old_decisions,_=_sample(_known(p["logs"][10:],field),side,point)
+    prior=.25 if market==GOAL else .5
+    older=(old_hits+6*prior)/(old_decisions+6)
+    latest=(th+4*prior)/(td+4)
+    support=.48*older+.52*latest if old_decisions else latest
+    if market==GOAL:
+        # Shot-based opportunity stabilizes scoring streaks and gives rising
+        # secondary scorers a path into the top three. Streak is capped.
+        score=.65*support+.35*profile["shot_goal_proxy"]+min(profile["goal_streak"],3)*.012
+    else:
+        score=support
+        # More directly observed volume metrics receive a small reliability
+        # preference; this is not a forced market mix or directional quota.
+        if field in {"shots","blockedShots"}:score+=.025
+        if field=="powerPlayPoints" and not quote and not anchored:score-=.035
+    score+=_context_adjustment(profile,field,side)
+    if be is not None:
+        # Captured price matters, but empirical frequencies and this ranking
+        # heuristic are not calibrated win probabilities or expected value.
+        score+=.22*_limit(support-be,.5)
+    return {"recent_toi":profile["toi_5"],"player_id":p["id"],"player":p["player"],"team":p["team"],"position":p["position"],
             "market":market,"stat":field,"side":side,"point":point,
             "selection":f"{side.title()} {point:g} {label.lower()}" if point is not None else "Anytime goal scorer",
             "season_average":round(mean(season),2),"recent_average":round(mean(recent),2),
             "season_hits":sh,"season_decisions":sd,"season_pushes":sp,"recent_hits":rh,"recent_decisions":rd,"recent_pushes":rp,
+            "recent10_hits":th,"recent10_decisions":td,"recent10_average":round(mean(recent10),2),
             "recent_values":recent,"observed_rate":round(rate,4),"rank_score":round(score,4),
+            "profile":profile,"model_version":MODEL_VERSION,
             "quote":quote,"break_even":be,"availability":p["availability"],"source":p["source"]}
 
 
@@ -92,11 +214,16 @@ def build_options(research,quotes,now=None):
     live=[q for q in quotes if fresh(q,now)]
     props=[];goals=[]
     for p in research["players"]:
+        profile=_profile(p,research)
         for market,(label,field) in MARKETS.items():
             season,recent=_series(p,field)
             if len(season)<5 or len(recent)<3:
                 continue
-            model_anchor=math.floor(.6*mean(season)+.4*mean(recent))+.5
+            recent10=_known(p["logs"][:10],field)
+            if len(recent10)<5:continue
+            model_anchor=math.floor(.65*mean(season)+.35*mean(recent10))+.5
+            if field in {"shots","blockedShots"}:
+                model_anchor=max(1.5 if field=="shots" else .5,model_anchor)
             prior=(research.get("prior_lines") or {}).get((p["id"],market),[])
             prior_points=[q["point"] for q in prior if q.get("point") is not None]
             anchor=median(prior_points) if len(prior_points)>=3 else model_anchor
@@ -106,7 +233,7 @@ def build_options(research,quotes,now=None):
             for side in ("over","under"):
                 quote=_best_line([q for q in rows if q["side"]==side],anchor)
                 point=quote["point"] if quote else anchor
-                item=_candidate(p,market,label,field,side,point,quote)
+                item=_candidate(p,market,label,field,side,point,quote,profile=profile,anchored=len(prior_points)>=3)
                 if item:
                     item["threshold_basis"]="Exact current independent line" if quote else basis
                     ideas.append(item)
@@ -115,7 +242,7 @@ def build_options(research,quotes,now=None):
             if ideas:
                 props.append(max(ideas,key=lambda r:(bool(r["quote"]),r["rank_score"])))
         rows=[q for q in live if q.get("player_id")==p["id"] and q["team"]==p["team"] and q["market"]==GOAL and q["side"]=="yes"]
-        item=_candidate(p,GOAL,"Anytime goal scorer","goals","yes",None,_best_line(rows,0))
+        item=_candidate(p,GOAL,"Anytime goal scorer","goals","yes",None,_best_line(rows,0),profile=profile)
         if item:
             item["threshold_basis"]="Exact current independent price" if item["quote"] else "Own goals in prior games"
             goals.append(item)
@@ -157,17 +284,29 @@ def _balanced(options,teams,cap):
 
 def build_prompt(game,research,props,goals,paid=False):
     teams=(game["Away Team"],game["Home Team"])
+    # Keep the same option caps. Send each player's expanded context once
+    # rather than inflating free-provider prompts with repeated profiles.
     offered=_balanced(props,teams,32 if paid else 24)+_balanced(goals,teams,14 if paid else 10)
     def compact(p):
         q=p["quote"]
-        return [p["id"],p["player"],p["team"],p["selection"],p["season_average"],p["recent_values"],
+        return [p["id"],p["player_id"],p["selection"],p["season_average"],p["recent_values"],
                 f'{p["season_hits"]}/{p["season_decisions"]}', f'{p["recent_hits"]}/{p["recent_decisions"]}',
-                p["observed_rate"],q["price"] if q else None,round(p["break_even"],3) if q else None,p["recent_toi"],p["threshold_basis"]]
+                p["observed_rate"],q["price"] if q else None,round(p["break_even"],3) if q else None,
+                p["threshold_basis"],[p["recent10_hits"],p["recent10_decisions"],p["recent10_average"]]]
+    profiles={}
+    for p in offered:
+        f=p["profile"]
+        profiles[p["player_id"]]=[p["player"],p["team"],
+            [f["goal_games_5"],f["goal_sample_5"]],[f["goal_games_10"],f["goal_sample_10"]],
+            f["goal_streak"],f["point_streak"],f["shots_5"],f["shots_prev5"],f["season_shooting_pct"],
+            f["toi_5"],f["toi_prev5"],f["pp_toi_5"]]
     text=(f"{teams[0]} at {teams[1]}, kickoff {game['Game Date (ET)']}. "
-          f"Team recent completed form (goals for/against per game): {json.dumps(research['form'],separators=(',',':'))}. "
+          f"Team recent completed form: {json.dumps(research['form'],separators=(',',':'))}. "
           "All supplied players are current-roster recent participants, not confirmed game-day starters. "
-          "Rows: [option ID, player, team, exact selection, season avg, last-five observed stats, "
-          "season hits/decisions, recent hits/decisions, weighted observed hit rate, current exact American price or null, break-even or null, recent avg time on ice (minutes) or null, threshold basis]. "
+          "Player profiles keyed by player ID: [name, team, goal games/known games last 5 and last 10, goal streak, point streak, shots/game last 5/prior 5, season shooting fraction, TOI last 5/prior 5, PP TOI last 5]. "
+          "Profiles: "+json.dumps(profiles,ensure_ascii=False,separators=(",",":"))+"\n"
+          "Options: [option ID, player ID, exact selection, season avg, last-five observed stats, "
+          "season hits/decisions, recent hits/decisions, weighted observed hit rate, current exact American price or null, break-even or null, threshold basis, [last-ten hits, decisions, avg]]. "
           "Data: "+json.dumps([compact(p) for p in offered],ensure_ascii=False,separators=(",",":"))+"\n"+OUTPUT)
     if paid:
         text+=" Use fresh web research for likely starting goaltenders, lineup/scratch news and matchup-specific special-teams context; note uncertainty. Context should be concise, only sourced findings or clearly qualified inference; never promote a reported web price to independently verified."
@@ -268,5 +407,18 @@ def analyze(game,research,quotes,ai=True,paid=False):
     if not is_pregame(game):
         return {"picks":[],"goalscorers":[],"baseline_picks":[],"baseline_goalscorers":[],
                 "provider":"Skipped after kickoff","notes":["Kickoff passed before analysis completed."],"ai_context":"","ai_sources":[]}
+    selected={p["player_id"] for p in final_goals}
+    watch=[p for p in goals if p["player_id"] not in selected and
+           (p["profile"]["goal_games_5"]>=2 or p["profile"]["goal_streak"]>=1 or
+            (p["profile"]["shots_5"] is not None and p["profile"]["shots_prev5"] is not None
+             and p["profile"]["shots_5"]>=p["profile"]["shots_prev5"]+.5))]
+    # This is a watchlist, not extra top selections or frozen bets.
+    watch=sorted(watch,key=lambda p:(p["profile"]["goal_games_5"],
+                                    p["profile"]["goal_streak"],p["rank_score"]),reverse=True)[:3]
     return {"picks":final_props,"goalscorers":final_goals,"baseline_picks":baseline_props,"baseline_goalscorers":baseline_goals,
-            "provider":provider,"notes":notes,"ai_context":ai_context,"ai_sources":ai_sources}
+            "goal_watch":[{**p,"selection_origin":"Scoring opportunity watch"} for p in watch],
+            "provider":provider,"notes":notes,"ai_context":ai_context,"ai_sources":ai_sources,
+            "model_version":MODEL_VERSION,
+            "option_audit":{"over":sum(p["side"]=="over" for p in props),
+                            "under":sum(p["side"]=="under" for p in props),
+                            "goals":len(goals)}}

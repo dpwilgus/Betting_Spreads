@@ -394,7 +394,7 @@ No-AI analysis still uses source-backed player and team data.
   goalscorers, live game-market snapshots, availability, gaps and links.
 - Public NHL schedule, active roster, club stats, player game logs and completed
   team results; ESPN injury reports where available. Player research is bounded
-  to ten candidate log requests per team. Only prior-date logs with known
+  to fourteen candidate log requests and three recent final boxscores per team. Only prior-date logs with known
   statistics are used; no missing stat is replaced with zero. Out, day-to-day,
   questionable, suspended and scratched players are excluded when reported.
   Recent time on ice is included where supplied.
@@ -429,8 +429,48 @@ No-AI analysis still uses source-backed player and team data.
 python nhl_runner.py --history-only
 ```
 
-This branch is a first NHL implementation, not validated yet against a live
+The initial NHL model has generated a real research-only workbook on the user's Mac. Model v2 must be validated against a new live
 slate. It uses source-specific public JSON endpoints, which can change without
 notice. Regression fixtures cover the supported shapes, quota guards,
 selection and grading; verify a small live slate before expanding. No NHL
 or football PR is merged automatically.
+
+
+### NHL model v2: opportunity-aware ranking and historical comparison
+
+The initial two-matchup research-only workbook had nine Unders among ten
+player props, including five Under 0.5 power-play-point ideas. Unquoted
+model thresholds can favor near-zero statistics despite high historical hit
+frequency. V2 evaluates both sides at one season/recent anchor and requires
+meaningful season involvement and a nontrivial historical distribution when
+no current or comparable historical line exists. Power-play-point ideas
+require sustained production or observed power-play opportunity. Verified
+quotes and historical anchors remain separate; no Over/Under quota is used.
+
+Research now interleaves season production rates and recent final-boxscore
+scoring, shot and defensive signals to discover secondary skaters; at most
+14 player game logs and three prior final boxscores per team, cached across
+the run. Ranking uses separate older-season and recent-ten samples,
+sample shrinkage, recent goal/point streaks, shot volume and conversion,
+ice-time changes, and bounded opponent/team recent form adjustments. Missing
+statistics are not zero. Shooting conversion and neutral shot references
+are explicit heuristics, not league-wide estimates or calibrated win
+probabilities. Actual price comparisons remain heuristic, not expected value.
+
+The workbook adds last-ten averages/hits, opportunity context, a labeled
+research ranking score, an Over/Under option audit, and a separate
+scoring-opportunity watch for qualifying nonselected players. Watch entries
+are not additional frozen picks. The top-ten shortlist now uses the
+context-adjusted ranking rather than raw historical frequency.
+
+V2 freezes a separate strategy label for each pregame event. The original
+unversioned v1 records are not overwritten or retroactively backfilled.
+Re-run a previously analyzed **still-pregame** matchup to capture a paired
+v2 selection set before puck drop. After games finish, run
+`python nhl_runner.py --history-only`. Historical results now break down
+hit rates by strategy/model, market and direction. If a final boxscore
+confirms the player but omits a supported stat, the exact official player
+game-log event may supply the missing actual; otherwise the outcome stays
+Review. No future scores enter pregame selection. Two matchups are useful
+for a first comparison but far too few to tune or calibrate the model.
+No outcomes are used to tune ranking weights automatically.

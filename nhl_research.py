@@ -25,7 +25,8 @@ MARKETS = {
     "player_power_play_points": ("Power-play points", "powerPlayPoints"),
 }
 GOAL = "player_goal_scorer_anytime"
-MAX_SKATERS_PER_TEAM = 10
+MAX_SKATERS_PER_TEAM = 14
+RECENT_BOX_LIMIT = 3
 
 
 def key(value):
@@ -138,6 +139,13 @@ def _blocked(statuses):
     return any(re.search(r"\b(out|injured reserve|ir|day.to.day|questionable|doubtful|suspended|inactive|scratched)\b",s,re.I) for s in statuses)
 
 
+def _minutes(value):
+    if isinstance(value,str) and re.fullmatch(r"\d{1,2}:[0-5]\d",value):
+        m,sec=map(int,value.split(":"))
+        return round(m+sec/60,2)
+    return None
+
+
 def _log_rows(payload, cutoff, team_code=None):
     """Only prior ET calendar dates, with unique game IDs and valid stat fields."""
     result = {}
@@ -150,24 +158,17 @@ def _log_rows(payload, cutoff, team_code=None):
         if (not ident.isdigit() or played >= cutoff or
                 (team_code and item.get("teamAbbrev") and item["teamAbbrev"]!=team_code)):
             continue
-        values = {f:number(item.get(f)) for f in ("goals","assists","points","shots","blockedShots","powerPlayPoints")}
+        values = {f:number(item.get(f)) for f in ("goals","assists","points","shots","blockedShots","powerPlayPoints","powerPlayGoals")}
         # Points can be derived from two observed, complete components.
         if values["points"] is None and values["goals"] is not None and values["assists"] is not None:
             values["points"] = values["goals"]+values["assists"]
-        toi=item.get("toi")
-        minutes=None
-        if isinstance(toi,str) and re.fullmatch(r"\d{1,2}:[0-5]\d",toi):
-            m,sec=map(int,toi.split(":"));minutes=round(m+sec/60,2)
-        result.setdefault(ident,{"date":played.isoformat(),"id":ident,"stats":values,"minutes":minutes})
+        result.setdefault(ident,{"date":played.isoformat(),"id":ident,"stats":values,
+                                 "minutes":_minutes(item.get("toi")),
+                                 "pp_minutes":_minutes(item.get("powerPlayToi") or item.get("ppToi"))})
     return sorted(result.values(),key=lambda g:(g["date"],g["id"]),reverse=True)
 
 
-def _season_signal(row):
-    gp = number(row.get("gamesPlayed")) or 0
-    return (number(row.get("points")) or 0,number(row.get("goals")) or 0,number(row.get("shots")) or 0,gp)
-
-
-def _team_form(payload, code, cutoff):
+def _completed_games(payload, code, cutoff):
     completed = {}
     for item in payload.get("games", []):
         start = instant(item.get("startTimeUTC"))
@@ -177,13 +178,78 @@ def _team_form(payload, code, cutoff):
         away,home = item.get("awayTeam") or {},item.get("homeTeam") or {}
         own,opp = (away,home) if away.get("abbrev")==code else (home,away) if home.get("abbrev")==code else ({},{})
         a,b = number(own.get("score")),number(opp.get("score"))
-        if a is not None and b is not None:
-            completed[str(item.get("id") or start.isoformat())] = (start,a,b)
-    recent = sorted(completed.values(),reverse=True)[:5]
+        ident=str(item.get("id") or "")
+        if a is not None and b is not None and ident.isdigit():
+            completed[ident] = (start,a,b)
+    return sorted(((ident,*v) for ident,v in completed.items()),key=lambda row:row[1],reverse=True)
+
+
+def _team_form(payload, code, cutoff):
+    completed=_completed_games(payload,code,cutoff)
+    recent=completed[:5]
     if not recent:
         return {}
-    return {"games":len(recent),"wins":sum(a>b for _,a,b in recent),"goals_for":round(mean(a for _,a,_ in recent),2),
-            "goals_against":round(mean(b for _,_,b in recent),2)}
+    return {"games":len(recent),"wins":sum(a>b for _,_,a,b in recent),
+            "goals_for":round(mean(a for _,_,a,_ in recent),2),
+            "goals_against":round(mean(b for _,_,_,b in recent),2),
+            "season_games":len(completed),
+            "season_goals_for":round(mean(a for _,_,a,_ in completed),2),
+            "season_goals_against":round(mean(b for _,_,_,b in completed),2),
+            "last_game_date":recent[0][1].astimezone(ET).date().isoformat()}
+
+
+def _box_skater_rows(box,event,code):
+    """Require official final event and matching club; retain known fields only."""
+    if str(box.get("id") or "")!=event or box.get("gameState") not in {"OFF","FINAL"}:
+        return [],None,None
+    side=next((s for s in ("awayTeam","homeTeam") if (box.get(s) or {}).get("abbrev")==code),None)
+    if side is None:return [],None,None
+    other="homeTeam" if side=="awayTeam" else "awayTeam"
+    own,opp=box.get(side) or {},box.get(other) or {}
+    grouped=(box.get("playerByGameStats") or {}).get(side) or {}
+    result=[]
+    for group in ("forwards","defense","defensemen"):
+        for p in grouped.get(group,[]):
+            ident=str(p.get("playerId") or "")
+            if not ident.isdigit() or any(x["id"]==ident for x in result):continue
+            result.append({"id":ident,"stats":{"goals":number(p.get("goals")),
+                "assists":number(p.get("assists")),"points":number(p.get("points")),
+                "shots":number(p.get("sog")),"blockedShots":number(p.get("blockedShots")),
+                "powerPlayGoals":number(p.get("powerPlayGoals")),
+                "powerPlayPoints":number(p.get("powerPlayPoints"))},
+                "minutes":_minutes(p.get("toi")),
+                "pp_minutes":_minutes(p.get("powerPlayToi") or p.get("ppToi"))})
+    return result,number(own.get("sog")),number(opp.get("sog"))
+
+
+def _recent_priority(rows):
+    def avg(field):
+        values=[x["stats"][field] for x in rows if x["stats"].get(field) is not None]
+        return mean(values) if values else 0
+    toi=[x["minutes"] for x in rows if x["minutes"] is not None]
+    pp=[x["pp_minutes"] for x in rows if x["pp_minutes"] is not None]
+    return (avg("goals")*2+avg("shots")*.35+avg("points")*.5
+            + (mean(toi)/20 if toi else 0)+(mean(pp)/5 if pp else 0),
+            avg("blockedShots"),avg("shots"))
+
+
+def _candidate_order(ranked,recent):
+    """Round-robin season production, recent opportunity and defensive role."""
+    def rate(row,f):
+        return (number(row.get(f)) or 0)/max(number(row.get("gamesPlayed")) or 0,1)
+    lists=[sorted(ranked,key=lambda p:(rate(p,f),number(p.get("gamesPlayed")) or 0),reverse=True)
+           for f in ("points","goals","shots")]
+    if recent:
+        latest=[r for r in ranked if str(r.get("playerId")) in recent]
+        for j in (0,1,2):
+            lists.insert(j*2,sorted(latest,key=lambda x:_recent_priority(recent[str(x["playerId"])])[j],reverse=True))
+    ids=[]
+    for i in range(max(map(len,lists),default=0)):
+        for group in lists:
+            if i<len(group):
+                ident=str(group[i].get("playerId"))
+                if ident not in ids:ids.append(ident)
+    return ids
 
 
 class Collector:
@@ -224,11 +290,25 @@ class Collector:
             team_schedule=self.fetch(team_url,gaps)
             sources.extend(url for url,p in ((roster_url,roster),(stats_url,stats),(team_url,team_schedule)) if p)
             form[team]=_team_form(team_schedule,code,cutoff)
+            recent_box={};box_shots=[];box_allowed=[]
+            for event,*_ in _completed_games(team_schedule,code,cutoff)[:RECENT_BOX_LIMIT]:
+                box_url=f"{NHL}/gamecenter/{event}/boxscore"
+                box=self.fetch(box_url,gaps)
+                records,sf,sa=_box_skater_rows(box,event,code)
+                if records:
+                    sources.append(box_url)
+                    for record in records:
+                        recent_box.setdefault(record["id"],[]).append({**record,"event":event})
+                if sf is not None and sa is not None:
+                    box_shots.append(sf);box_allowed.append(sa)
+            if box_shots:
+                form[team].update({"shots_games":len(box_shots),"shots_for":round(mean(box_shots),2),
+                                   "shots_against":round(mean(box_allowed),2)})
             current={str(p.get("id")):p for k in ("forwards","defensemen") for p in roster.get(k,[]) if p.get("id")}
             ranked=[r for r in stats.get("skaters",[]) if str(r.get("playerId")) in current and (number(r.get("gamesPlayed")) or 0)>=5]
-            # Evaluate all three volume/scoring signals, not just the leading goalscorers.
-            lists=[sorted(ranked,key=lambda p:(_season_signal(p)[i],_season_signal(p)[3]),reverse=True) for i in range(3)]
-            candidate_ids=list(dict.fromkeys(str(r.get("playerId")) for group in zip(*lists) for r in group))
+            # Season rates are interleaved with recent boxscore production,
+            # so a hot secondary scorer or shot blocker can enter the pool.
+            candidate_ids=_candidate_order(ranked,recent_box)
             checked=0
             for player_id in candidate_ids:
                 if checked>=MAX_SKATERS_PER_TEAM:
@@ -252,6 +332,15 @@ class Collector:
                 checked+=1
                 url=f"{NHL}/player/{player_id}/game-log/{season}/{game_type}"
                 logs=_log_rows(self.fetch(url,gaps),cutoff,code)
+                box_by_id={row["event"]:row for row in recent_box.get(player_id,[])}
+                for row in logs:
+                    box_row=box_by_id.get(row["id"])
+                    if box_row:
+                        for field,value in box_row["stats"].items():
+                            if row["stats"].get(field) is None and value is not None:
+                                row["stats"][field]=value
+                        if row.get("pp_minutes") is None:
+                            row["pp_minutes"]=box_row["pp_minutes"]
                 if len(logs)<5:
                     continue
                 age=(cutoff-date.fromisoformat(logs[0]["date"])).days

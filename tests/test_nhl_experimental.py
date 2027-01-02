@@ -255,3 +255,102 @@ class HistoryAndOutputTests(unittest.TestCase):
         self.assertIn("2027-01-02",commands[2]);self.assertNotIn("--all-college-games",commands[2])
         cmd=build_commands({"nhl":["3"]},paid=False,ai=False,odds=False,nhl_day="2027-01-02")[0]
         self.assertIn("--no-ai",cmd);self.assertIn("--no-odds-api",cmd)
+
+
+class ModelV2Tests(unittest.TestCase):
+    def make_skater(self,i,goals,shots,points=None,pp=None,team=AWAY):
+        p=player(i,team)
+        # Extend the existing source-shaped fixture without pretending these
+        # are observations from the user's actual two games.
+        code="HAW" if team==AWAY else "BEA"
+        rows=[]
+        for j,(g,s) in enumerate(zip(goals,shots)):
+            row=log(j,code,goals=g,shots=s,assists=0,
+                    points=points[j] if points is not None else g,
+                    powerPlayPoints=pp[j] if pp is not None else 0)
+            rows.append(row)
+        p["logs"]=r._log_rows({"gameLog":rows},NOW.astimezone(r.ET).date(),code)
+        return p
+
+    def test_unpriced_sparse_unders_dont_win_by_default(self):
+        # One recent power-play point or assist after a long run of zeros
+        # previously yielded a very high raw Under 0.5 ranking.
+        weak=self.make_skater(1,[0]*20,[2]*20,pp=[1]+[0]*19)
+        for row in weak["logs"]:
+            row["stats"]["assists"]=0
+        weak["logs"][0]["stats"]["assists"]=1
+        strong=self.make_skater(2,[1,0]*10,[3,3,3,3,1]*4)
+        data={**research(),"players":[weak,strong]}
+        props,_=a.build_options(data,[])
+        self.assertFalse(any(p["player_id"]=="1" and p["stat"] in {"assists","powerPlayPoints"} for p in props))
+        self.assertTrue(any(p["player_id"]=="2" and p["side"]=="over" and p["stat"]=="shots" for p in props))
+        self.assertTrue(all(p["quote"] is None for p in props))
+
+    def test_credible_under_is_not_banned(self):
+        p=self.make_skater(1,[0]*20,[1,1,1,1,4]*4)
+        data={**research(),"players":[p]}
+        props,_=a.build_options(data,[])
+        self.assertTrue(any(row["stat"]=="shots" and row["side"]=="under" for row in props))
+        self.assertFalse(any(row["side"]=="over" for row in props))
+
+    def test_recent_hot_shooter_can_outrank_more_established_scorer(self):
+        star=self.make_skater(1,[0,0,0,0,1]+[1,0]*10,[2]*25)
+        rising=self.make_skater(2,[1,1,1,0,1,0,0,0,0,0]+[0,0,1]*5,[4,4,5,4,4]+[2]*20)
+        data={**research(),"players":[star,rising]}
+        _,goals=a.build_options(data,[])
+        self.assertEqual(goals[0]["player_id"],"2")
+        self.assertEqual(goals[0]["profile"]["goal_streak"],3)
+        self.assertEqual(goals[0]["profile"]["goal_games_5"],4)
+        self.assertGreater(goals[0]["profile"]["shots_5"],goals[0]["profile"]["shots_prev5"])
+        self.assertGreater(star["logs"][5]["stats"]["goals"],rising["logs"][5]["stats"]["goals"])
+
+    def test_unknown_streak_does_not_bridge_missing_game(self):
+        p=self.make_skater(1,[1,None,1,1,0]+[0,1]*5,[3]*15)
+        profile=a._profile(p,research())
+        self.assertEqual(profile["goal_streak"],1)
+        self.assertEqual(profile["goal_sample_5"],4)
+        self.assertEqual(profile["goal_games_5"],3)
+
+    def test_recent_boxscore_candidate_not_just_season_top_ten(self):
+        ranked=[{"playerId":i,"gamesPlayed":30,"goals":30-i,"shots":100-i,"points":40-i} for i in range(1,21)]
+        hot={"stats":{"goals":2,"shots":6,"points":3,"blockedShots":0},"minutes":21,"pp_minutes":3}
+        ids=r._candidate_order(ranked,{"20":[hot,hot]})
+        self.assertIn("20",ids[:r.MAX_SKATERS_PER_TEAM])
+        self.assertEqual(len(ids),len(set(ids)))
+        good={"id":"2026020001","gameState":"OFF","awayTeam":{"abbrev":"HAW","sog":35},"homeTeam":{"abbrev":"BEA","sog":25},
+              "playerByGameStats":{"awayTeam":{"forwards":[{"playerId":20,"goals":2,"sog":6,"toi":"21:00","powerPlayToi":"03:00"}]}}}
+        records,sf,sa=r._box_skater_rows(good,"2026020001","HAW")
+        self.assertEqual((sf,sa),(35,25))
+        self.assertEqual(records[0]["pp_minutes"],3)
+        self.assertIsNone(records[0]["stats"]["blockedShots"])
+        self.assertEqual(r._box_skater_rows({**good,"gameState":"LIVE"},"2026020001","HAW"),([],None,None))
+        self.assertEqual(r._box_skater_rows(good,"wrong","HAW"),([],None,None))
+
+    def test_new_model_version_preserves_frozen_baseline_and_watch_is_not_graded(self):
+        result=a.analyze(game(),research(),[],ai=False)
+        self.assertEqual(result["model_version"],2)
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/h.DB_NAME
+            old={**result,"model_version":1}
+            self.assertEqual(h.freeze(db,game(),old,"No AI",False,NOW),8)
+            self.assertEqual(h.freeze(db,game(),result,"No AI",False,NOW),8)
+            self.assertEqual(h.freeze(db,game(),result,"No AI",False,NOW),0)
+            history=h.rows(db)
+            self.assertEqual(len(history),16)
+            self.assertEqual({row["strategy"] for row in history},{"No AI / research-only","No AI / research-only (v2)"})
+            self.assertTrue(all(row["outcome"]=="Pending" for row in history))
+            self.assertEqual(h.freeze(db,game(),{**result,"model_version":3},"No AI",False,START+timedelta(minutes=1)),0)
+
+    def test_grading_missing_box_stat_can_use_exact_final_player_log(self):
+        pick={**a.analyze(game(),research(),[],ai=False)["picks"][0],
+              "player_id":"1","market":"player_power_play_points","side":"over","point":.5,"stat":"powerPlayPoints"}
+        analysis={"picks":[pick],"goalscorers":[],"provider":"Independent research","model_version":2}
+        later=START.astimezone(timezone.utc)+timedelta(hours=6)
+        box={"id":EVENT,"gameState":"OFF","playerByGameStats":{"awayTeam":{"forwards":[{"playerId":1,"goals":1}]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/h.DB_NAME
+            h.freeze(db,game(),analysis,"No AI",False,NOW)
+            def getter(url):return box if "boxscore" in url else {"gameLog":[{"gameId":"other","powerPlayPoints":2},{"gameId":EVENT,"powerPlayPoints":1}]}
+            self.assertEqual(h.settle(db,getter,later),(1,0))
+            self.assertEqual(h.rows(db)[0]["actual"],1)
+            self.assertEqual(h.rows(db)[0]["outcome"],"Hit")
