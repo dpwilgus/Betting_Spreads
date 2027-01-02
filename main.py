@@ -144,6 +144,10 @@ def extract_games(data: dict) -> tuple[list[dict], object, object]:
 
 def game_is_no_longer_pregame(game: dict) -> bool:
     """Avoid generating pregame bets for games that are live or already finished."""
+    from slate_accumulation import kickoff
+    start=kickoff(game) if game.get("event_start_utc") else None
+    if start is not None and start<=datetime.now(ET):
+        return True
     if game.get("sport") == "college":
         # Fail closed on unknown state or a passed kickoff (even if feed is stale).
         if game.get("scoreboard_state") != "pre":
@@ -892,7 +896,9 @@ def _best_overall_bets(games: list[dict], analyses: list[dict], limit: int = 10)
                     ):
                         continue
                     verification = "Sportsbook quote verified"
-                    if analysis.get("cache_reused"):
+                    if analysis.get("slate_retained"):
+                        verification += " — earlier slate capture; refresh line and price"
+                    elif analysis.get("cache_reused"):
                         verification += " — cached; refresh price"
                     origin = "Model estimate"
                     score = (1, not conditional, probability, not weather_risk,
@@ -1062,9 +1068,24 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
                    history: list[dict] | None = None) -> Path:
     college = bool(games and games[0].get("sport") == "college")
     output = application_directory() / ("CFB_Matchups.xlsx" if college else "NFL_Weekly_Matchups.xlsx")
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Weekly Matchups"
+    from slate_accumulation import Slate, scope_for
+    def recover_research(sheet):
+        if "RESEARCH_ONLY" not in str(sheet["A3"].value or ""):
+            return None  # Do not reconstruct verified quote metadata from display text.
+        from rebuild_shortlist import _workbook_research_analysis
+        analysis=_workbook_research_analysis(sheet)
+        candidates=analysis["research_based_picks"]+analysis["research_based_touchdown_scorers"]
+        if candidates and all(p.get("research_source") and p.get("historical_hits") is not None and p.get("historical_sample") for p in candidates):
+            return {"analysis":analysis}
+        return None
+    state=Slate(output,scope_for("college" if college else "nfl",season,week,"free"),recover_research)
+    state.merge([{"game":g,"payload":{"analysis":a},
+                  "failed":game_is_no_longer_pregame(g) or a.get("ai_provider")=="Unavailable" or a.get("analysis_failed") is True}
+                 for g,a in zip(games,analyses)])
+    workbook=state.workbook
+    state.clear("Weekly Matchups","Best Overall Bets","Sportsbook History","Role & Value Watch")
+    if history is not None:state.clear("Historical Results")
+    sheet=workbook.create_sheet("Weekly Matchups",0)
     sheet.sheet_view.showGridLines = False
     sheet.append(["College Football Matchups" if college else "NFL Weekly Matchups"])
     sheet.append([
@@ -1075,11 +1096,14 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     headers = ["Game Date (ET)", "Away Team", "Home Team", "Betting Line", "Game Status"]
     if college:
         headers += ["Away Rank", "Home Rank", "Bowl / Playoff"]
+    headers += ["Last generated UTC", "Slate status"]
     sheet.append(headers)
-    for game in games:
+    for entry in state.entries:
+        game=entry["game"]
         values = [game.get(header, "") for header in headers[:5]]
         if college:
             values += [game.get("away_rank"), game.get("home_rank"), game.get("bowl")]
+        values += [entry.get("captured") or "Legacy capture",state.display_status(entry)]
         sheet.append(values)
 
     sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
@@ -1093,21 +1117,25 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     for row in sheet.iter_rows(min_row=5):
         for cell in row:
             cell.alignment = Alignment(vertical="center", wrap_text=True)
-    for col, width in enumerate([27, 24, 24, 24, 22] + ([12, 12, 58] if college else []), 1):
+    for col, width in enumerate([27, 24, 24, 24, 22] + ([12, 12, 58] if college else []) + [28,32], 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
     sheet.freeze_panes = "A5"
     sheet.auto_filter.ref = f"A4:{get_column_letter(len(headers))}{sheet.max_row}"
 
-    used = {sheet.title}
-    for game, analysis in zip(games, analyses):
-        _write_matchup_sheet(workbook, game, analysis, used)
+    state.render_new(lambda wb,e,used:_write_matchup_sheet(wb,e["game"],e["payload"]["analysis"],used))
+    games,analyses=state.ranking_inputs()
 
     if history is not None:
         _write_history_sheet(workbook, history)
     _write_best_overall_sheet(workbook, games, analyses)
     market_history_sheet(workbook, games, analyses)
     value_watch_sheet(workbook, games, analyses)
-    workbook.save(output)
+    if state.legacy_count:
+        overall=workbook["Best Overall Bets"]
+        cell=overall["A2"]
+        cell.value=str(cell.value or "")+state.legacy_warning()
+        overall.row_dimensions[cell.row].height=90
+    state.save()
     return output
 
 

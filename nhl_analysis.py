@@ -183,6 +183,7 @@ def _candidate(p,market,label,field,side,point,quote=None,*,profile=None,anchore
         if field in {"shots","blockedShots"}:score+=.025
         if field=="powerPlayPoints" and not quote and not anchored:score-=.035
     score+=_context_adjustment(profile,field,side)
+    score_before_price=score
     if be is not None:
         # Captured price matters, but empirical frequencies and this ranking
         # heuristic are not calibrated win probabilities or expected value.
@@ -194,7 +195,7 @@ def _candidate(p,market,label,field,side,point,quote=None,*,profile=None,anchore
             "season_hits":sh,"season_decisions":sd,"season_pushes":sp,"recent_hits":rh,"recent_decisions":rd,"recent_pushes":rp,
             "recent10_hits":th,"recent10_decisions":td,"recent10_average":round(mean(recent10),2),
             "recent_values":recent,"observed_rate":round(rate,4),"rank_score":round(score,4),
-            "profile":profile,"model_version":MODEL_VERSION,
+            "profile":profile,"model_version":MODEL_VERSION,"rank_score_before_price":round(score_before_price,4),
             "quote":quote,"break_even":be,"availability":p["availability"],"source":p["source"]}
 
 

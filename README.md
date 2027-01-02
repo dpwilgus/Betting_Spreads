@@ -474,3 +474,35 @@ game-log event may supply the missing actual; otherwise the outcome stays
 Review. No future scores enter pregame selection. Two matchups are useful
 for a first comparison but far too few to tune or calibrate the model.
 No outcomes are used to tune ranking weights automatically.
+
+### Accumulate selected matchups in the current slate workbook
+
+On the **feature/slate-workbook-accumulation** branch, each output workbook
+retains matchup tabs already generated for the same NFL season/week or
+college/NHL date. The GUI and existing CLI commands work unchanged.
+
+- Selecting additional games appends their sheets; selecting a previously
+  generated event replaces only that event's sheet. A failed or skipped
+  regeneration does not delete its prior successful sheet.
+- The overview records each matchup's last generation time and whether it
+  was retained. All eligible upcoming picks from the cumulative slate are
+  re-ranked into Best Overall Bets without additional research requests.
+  Started/completed games are retained on the slate, not shown as new bets.
+  Earlier verified quotes are snapshots and require refresh.
+- NFL, CFB and NHL, and paid/free output paths remain isolated. Changing
+  dates/weeks starts a new slate in that output file. Keep a copy if you
+  want a permanent workbook for each previous slate; history databases
+  continue storing frozen predictions independently.
+- A hidden, checksummed snapshot stores the generated analysis inputs (it does not
+  access stored API keys), so do not delete the hidden sheet or resave the working
+  workbook through an application that strips hidden sheets. Keep a separate
+  copy for manual editing/import into Numbers.
+- Older workbooks with no snapshot retain identifiable same-slate matchup
+  tabs. Visible research-only NHL or NFL rows and paid reported-line rows
+  may be reconstructed conservatively when their evidence is present. If
+  complete old ranking inputs are unavailable, the old shortlist is kept
+  separately and the new shortlist discloses that limitation; regenerate
+  eligible old games to include fresh full-context ranking.
+- All output updates are written atomically. A malformed snapshot or
+  detected concurrent workbook change stops the save instead of silently
+  overwriting the original.
