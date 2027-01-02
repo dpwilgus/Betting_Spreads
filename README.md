@@ -171,3 +171,58 @@ flags different weekly-research requirements. Actual API billing may differ.
 Keep the context mode experimental until a live pregame A/B comparison
 confirms adequate prop, source and market quality. There is no automatic
 model downgrade or reduced search budget.
+
+## Value-aware context
+The existing paid NFL model and output contract remain intact. The local
+market archive is shared at ~/.betting_spreads/market_history.sqlite3.
+Historical observations are not current odds. The paid prompt also evaluates
+named, dated role changes and compares fresh prices with break-even
+probability where available. The integrated football launcher can supply
+independent role and quote context via --slate-file and limits paid attempts
+to the selected games. Direct NFL CLI usage remains supported; without the
+launcher, the paid engine reads previously archived quotes but makes no
+dedicated Odds API requests. College paid context is experimental and uses
+college-specific evidence; the NFL results grader is not applied to college.
+
+For numeric research thresholds, an Over is line-eligible only at the same or lower sportsbook line; an Under only at the same or higher line. A worse line is a pass. Always confirm current price and availability.
+
+
+### NFL late-season contract incentive watch
+
+For regular-season Weeks 15–18, fresh NFL research checks current public
+team/player reports for explicit remaining contract bonus milestones. The
+unified free and paid launcher add at most two public RSS requests per
+selected matchup; no separate AI or Odds API request is made for this feature.
+The paid analyst also has an explicit current-week web-research task in its
+existing request (web-tool/token usage may vary). College and postseason
+matchups do not use this NFL contract-incentive rule.
+
+The matchup workbook shows **Late-Season Contract Incentive Watch** with
+reported requirements, publication date, source links, and independent
+season/recent usage where available. Missing or conflicting reports do not
+establish a contract term or a bet. Research-only AI options may use a matching
+eligible incentive factor; the no-AI market choice uses it only after ordinary
+historical/line checks. A report is never a direct probability adjustment,
+a reason to alter a sportsbook threshold, or permission to bypass roster,
+availability, normal usage or exact-quote validation. One offensive touchdown
+is distinct from a passing touchdown. The tracker does not infer the contract,
+a coach's plan, or current odds from a reported bonus. News feeds are limited to
+explicit dated named reports; absence of a result is not absence of a bonus.
+Use a fresh run rather than cached output to retrieve current reporting.
+
+Contract incentive reports preserve initials and suffixes in player names.
+Only a dated accomplishment with a matching statistic and identifiable
+bonus amount can supersede an older remaining-stat report. Reports with
+additional statistical requirements are excluded from single-market context.
+
+Role & Value Watch requires both a real market-update timestamp and a
+recent retrieval before displaying a price as current. The age is checked
+again at prompt/workbook consumption: observations over 15 minutes old or
+market updates over one hour old are not current, and price-derived
+comparisons are cleared. Old undated watch rows remain research-only.
+
+Matchup cache keys use sport, event ID and normalized UTC kickoff for
+identified events. Older display-date-based files remain on disk but are
+not automatically reused for identified events; obtain fresh analysis for
+selected games. A refresh-incomplete run may see these old entries as
+missing, so keep the selected slate and paid request cap small.

@@ -27,6 +27,8 @@ from ai_analysis import analyze_game, get_api_key
 from game_selector import select_games_gui
 from paid_context import ContextCollector
 from game_weather import _get_json
+from market_history import read_for_game, compact_context, workbook_sheet as market_history_sheet
+from market_value import add_sheet as value_watch_sheet
 from paid_history import (DB_NAME as PAID_HISTORY_DB, WORKBOOK_NAME as PAID_HISTORY_WORKBOOK,
                           add_history_sheet, history_rows, record_pregame, settle_pending,
                           summarize as summarize_history, write_history_workbook)
@@ -255,7 +257,7 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
     sheet.cell(td_start, 1).font = white_bold
     sheet.cell(td_start, 1).fill = navy
     sheet.merge_cells(start_row=td_start, start_column=1, end_row=td_start, end_column=7)
-    td_headers = ["Rank", "Player", "Team", "Estimated TD Probability", "Confidence (1–10)", "Rationale", "Risk Factors"]
+    td_headers = ["Rank", "Player", "Team", "Estimated TD Probability", "Confidence (1–10)", "Rationale", "Risk Factors", "Independent price (if captured)", "Break-even", "Price source"]
     for col, value in enumerate(td_headers, 1):
         _style_header(sheet.cell(td_start + 1, col, value))
     scorers = analysis.get("touchdown_scorers", [])
@@ -267,7 +269,9 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             scorer.get("rank", row_num - td_start - 1), scorer.get("player", ""),
             scorer.get("team", ""), f"{scorer.get('estimated_td_probability', 0):.1f}%",
             scorer.get("confidence", ""), scorer.get("rationale", ""),
-            scorer.get("risk_factors", ""),
+            scorer.get("risk_factors", ""), scorer.get("independent_price", "Not independently captured"),
+            (f"{scorer['independent_price_break_even']:.1f}%" if scorer.get("independent_price_break_even") is not None else ""),
+            scorer.get("independent_price_source", ""),
         ]
         for col, value in enumerate(values, 1):
             cell = sheet.cell(row=row_num, column=col, value=value)
@@ -352,7 +356,10 @@ def _write_matchup_sheet(workbook: Workbook, game: dict, analysis: dict, used: s
             sheet.cell(row, 1, line).alignment = Alignment(wrap_text=True, vertical="top")
             sheet.row_dimensions[row].height = 42
 
-    source_row = sheet.max_row + 2
+    from market_value import write_matchup_watch
+    from contract_incentives import write_section as write_incentive_section
+    next_row = write_incentive_section(sheet,sheet.max_row+2,analysis.get("contract_incentive_context"),10)
+    source_row = write_matchup_watch(sheet, next_row, analysis, 10)
     sheet.cell(source_row, 1, "RESEARCH SOURCES")
     sheet.cell(source_row, 1).font = white_bold
     sheet.cell(source_row, 1).fill = navy
@@ -415,13 +422,14 @@ def write_overall(workbook, games, analyses):
     sheet.freeze_panes = "A3"
 
 def write_workbook(games: list[dict], analyses: list[dict], season: object, week: object, history: list[dict] | None = None) -> Path:
+    college = bool(games and games[0].get("sport") == "college")
     experimental = any(game.get("independent_context_enabled") for game in games)
-    output = application_directory() / ("NFL_Weekly_Matchups_Context.xlsx" if experimental else "NFL_Weekly_Matchups.xlsx")
+    output = application_directory() / ("CFB_Matchups_Paid.xlsx" if college else "NFL_Weekly_Matchups_Context.xlsx" if experimental else "NFL_Weekly_Matchups.xlsx")
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Weekly Matchups"
     sheet.sheet_view.showGridLines = False
-    sheet.append(["NFL Weekly Matchups"])
+    sheet.append(["College Football Matchups — Paid" if college else "NFL Weekly Matchups"])
     sheet.append([
         f"Season: {season}", f"Week: {week}",
         f"Updated: {datetime.now(ET).strftime('%Y-%m-%d %I:%M %p ET')}",
@@ -455,6 +463,8 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     write_overall(workbook, games, analyses)
     if history is not None:
         add_history_sheet(workbook, history)
+    market_history_sheet(workbook, games, analyses)
+    value_watch_sheet(workbook, games, analyses)
     workbook.save(output)
     return output
 
@@ -518,15 +528,21 @@ class ProgressWindow:
 
 def _analysis_cache_path(game: dict) -> Path:
     """Stable local cache key for a specific matchup and kickoff."""
-    identity = "|".join((
-        str(game.get("Away Team", "")),
-        str(game.get("Home Team", "")),
-        str(game.get("Game Date (ET)", "")),
-    ))
+    from market_history import instant
+    kickoff = instant(game.get("event_start_utc"))
+    if game.get("event_id") and kickoff:
+        identity = json.dumps([game.get("sport","nfl"), str(game["event_id"]), kickoff.isoformat()], separators=(",",":"))
+    else:
+        # Only legacy rows lacking a normalized event identity use the old key.
+        identity = "|".join((
+            str(game.get("Away Team", "")),
+            str(game.get("Home Team", "")),
+            str(game.get("Game Date (ET)", "")),
+        ))
     if game.get("independent_context_enabled"):
         identity += "|independent-context-v1"
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    return application_directory() / "analysis_cache" / f"{digest}.json"
+    return application_directory() / ("college_paid_cache" if game.get("sport") == "college" else "analysis_cache") / f"{digest}.json"
 
 
 def _save_cached_analysis(game: dict, analysis: dict) -> None:
@@ -666,6 +682,43 @@ def _save_weekly_research(
         return False
 
 
+def validate_manifest(manifest):
+    from market_history import instant
+    from datetime import timezone
+    now = datetime.now(timezone.utc)
+    timestamp = instant(manifest.get("created_at"))
+    sport = manifest.get("sport")
+    games = manifest.get("games")
+    if sport not in {"nfl", "college"} or not timestamp or not now-timedelta(hours=2) <= timestamp <= now or not isinstance(games, list) or not 1 <= len(games) <= 16:
+        raise ValueError("Invalid or stale selected-slate manifest; no paid requests made.")
+    top25_only = manifest.get("top25_only", True)
+    if not isinstance(top25_only, bool) or (sport != "college" and not top25_only):
+        raise ValueError("Invalid college ranking filter; no paid requests made.")
+    ids = set()
+    normalized_games = []
+    season, week = manifest["season"], manifest["week"]
+    if sport == "nfl" and (not str(season).isdigit() or not str(week).isdigit()):
+        raise ValueError("Invalid NFL season/week metadata; no paid requests made.")
+    for g in games:
+        if not isinstance(g, dict):
+            raise ValueError("Invalid game metadata; no paid requests made.")
+        kickoff = instant(g.get("event_start_utc"))
+        event = str(g.get("event_id") or "")
+        if (not event.isdigit() or event in ids or g.get("sport", "nfl") != sport or not kickoff
+            or kickoff <= now or game_is_no_longer_pregame(g)
+            or not g.get("Away Team") or not g.get("Home Team")):
+            raise ValueError("Invalid or no-longer-pregame event; no paid requests made.")
+        if sport == "college" and (g.get("scoreboard_state") != "pre" or (top25_only and not any(type(g.get(k)) is int and 1<=g[k]<=25 for k in ("away_rank","home_rank")))):
+            raise ValueError("College event must be pregame and include a ranked team when Top 25 filtering is enabled.")
+        if sport == "nfl":
+            for field, expected in (("season", season), ("week", week)):
+                if field in g and str(g[field]) != str(expected):
+                    raise ValueError("Conflicting NFL season/week metadata; no paid requests made.")
+            g = {**g, "season": season, "week": week}
+        ids.add(event)
+        normalized_games.append(g)
+    return normalized_games, season, week, manifest.get("weekly_slate") or []
+
 def main() -> int:
     log_path = application_directory() / "Betting_Spreads.log"
     try:
@@ -675,6 +728,7 @@ def main() -> int:
         modes.add_argument("--refresh-incomplete", action="store_true")
         modes.add_argument("--history-only", action="store_true", help="Grade prior paid snapshots using ESPN results; no AI calls.")
         parser.add_argument("--no-gui", action="store_true")
+        parser.add_argument("--slate-file", type=Path, help="Selected pregame slate from the unified launcher.")
         parser.add_argument("--independent-context", action="store_true",
                             help="Experiment: add public weather and starter-rest evidence; separate workbook/cache.")
         parser.add_argument("--matchup", help="Analyze one exact Away Team at Home Team to limit API usage.")
@@ -705,11 +759,19 @@ def main() -> int:
         if args.week is not None and selected_season is None:
             today = datetime.now(ET)
             selected_season = today.year - int(today.month == 1)
-        data = fetch_scoreboard(args.week, selected_season) if args.week is not None else fetch_scoreboard()
-        games, season, week = extract_games(data)
-        if args.week is not None and (str(week) != str(args.week) or str(season) != str(selected_season)):
-            raise RuntimeError("ESPN returned a different season/week than requested; no paid calls made.")
-        weekly_slate = [{key: game.get(key) for key in ("Away Team", "Home Team", "Betting Line", "Game Status", "event_start_utc")} for game in games]
+        college = False
+        if args.slate_file:
+            if args.week or args.season or args.matchup or args.reuse_cache or args.refresh_incomplete:
+                parser.error("--slate-file cannot be combined with separate game/cache selection")
+            manifest = json.loads(args.slate_file.read_text(encoding="utf-8"))
+            games, season, week, weekly_slate = validate_manifest(manifest)
+            college = manifest["sport"] == "college"
+        else:
+            data = fetch_scoreboard(args.week, selected_season) if args.week is not None else fetch_scoreboard()
+            games, season, week = extract_games(data)
+            if args.week is not None and (str(week) != str(args.week) or str(season) != str(selected_season)):
+                raise RuntimeError("ESPN returned a different season/week than requested; no paid calls made.")
+            weekly_slate = [{key: game.get(key) for key in ("Away Team", "Home Team", "Betting Line", "Game Status", "event_start_utc")} for game in games]
         games = [game for game in games if not game_is_no_longer_pregame(game)]
         if args.matchup:
             games = [game for game in games if f"{game['Away Team']} at {game['Home Team']}".casefold() == args.matchup.strip().casefold()]
@@ -719,9 +781,9 @@ def main() -> int:
             game["weekly_slate"] = weekly_slate
             if args.independent_context:
                 game["independent_context_enabled"] = True
-        collector = ContextCollector() if args.independent_context and not reuse_cache else None
-        weekly_research = None if reuse_cache else _load_weekly_research(season, week, weekly_slate)
-        weekly_research_attempted = weekly_research is not None
+        collector = ContextCollector() if args.independent_context and not reuse_cache and not college else None
+        weekly_research = None if reuse_cache or college else _load_weekly_research(season, week, weekly_slate)
+        weekly_research_attempted = college or weekly_research is not None
         if not games:
             raise RuntimeError("No upcoming games are available.")
         if not args.no_gui:
@@ -748,9 +810,20 @@ def main() -> int:
             result = analyze_game(game, api_key, weekly_research=weekly_research,
                                   collect_weekly_research=collect_weekly_research, **extra)
             try:
-                history_added += record_pregame(history_path, game, result, season, week)
+                if not college:
+                    history_added += record_pregame(history_path, game, result, season, week)
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as exc:
                 history_warnings.append(f"Could not freeze {game['Away Team']} at {game['Home Team']}: {exc}")
+            context = game.get("value_context") or {}
+            try:
+                result["market_history_rows"] = read_for_game(game)
+                result["market_history_summary"] = compact_context(result["market_history_rows"], game)
+            except (OSError, sqlite3.Error, ValueError):
+                result.setdefault("data_gaps", []).append("Local market history unavailable.")
+            from market_value import refresh_watchlist
+            result["role_value_watch"] = refresh_watchlist(context.get("role_value_watch"))
+            if context.get("market_history_warning"):
+                result.setdefault("data_gaps", []).append(context["market_history_warning"])
             return result
         progress_window = ProgressWindow(len(games))
         try:
@@ -826,15 +899,16 @@ def main() -> int:
         rows = None
         history_graded = result_failures = 0
         try:
-            history_graded, result_failures = settle_pending(history_path, _get_json)
-            rows = history_rows(history_path)
-            write_history_workbook(history_output, rows)
+            if not college:
+                history_graded, result_failures = settle_pending(history_path, _get_json)
+                rows = history_rows(history_path)
+                write_history_workbook(history_output, rows)
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as exc:
             history_warnings.append(f"Paid history export/settlement: {exc}")
         output = write_workbook(games, analyses, season, week, history=rows)
         success_count = sum(bool(analysis.get("api_usage") or analysis.get("cache_reused")) for analysis in analyses)
         message = (
-            f"NFL Season {season}, Week {week}\n"
+            f"{'College Football' if college else 'NFL'} Season {season}, {'Slate' if college else 'Week'} {week}\n"
             f"{len(games)} matchups exported.\n"
             f"AI analysis completed for {success_count} of {len(games)} games.\n"
             + ("Cached analysis reused; no OpenAI API calls were made.\n" if reuse_cache else
