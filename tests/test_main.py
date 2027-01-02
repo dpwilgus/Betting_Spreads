@@ -106,6 +106,12 @@ class MatchupFilterTests(unittest.TestCase):
                 )
                 self.assertEqual(list(cache_path.parent.glob("*.tmp")), [])
 
+    def test_cache_key_uses_normalized_event_identity(self):
+        g={"Away Team":"Away","Home Team":"Home","event_id":"123","event_start_utc":"2027-01-02T18:00:00Z"}
+        self.assertNotEqual(_analysis_cache_path(g),_analysis_cache_path({**g,"event_id":"456"}))
+        self.assertNotEqual(_analysis_cache_path(g),_analysis_cache_path({**g,"event_start_utc":"2027-01-03T18:00:00Z"}))
+        self.assertEqual(_analysis_cache_path(g),_analysis_cache_path({**g,"event_start_utc":"2027-01-02T13:00:00-05:00","Game Date (ET)":"different display"}))
+
     def test_research_only_cache_never_overwrites_verified_cache(self):
         with tempfile.TemporaryDirectory() as directory, patch("main.application_directory", return_value=Path(directory)):
             game = self.games[0]

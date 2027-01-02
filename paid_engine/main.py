@@ -528,11 +528,17 @@ class ProgressWindow:
 
 def _analysis_cache_path(game: dict) -> Path:
     """Stable local cache key for a specific matchup and kickoff."""
-    identity = "|".join((
-        str(game.get("Away Team", "")),
-        str(game.get("Home Team", "")),
-        str(game.get("Game Date (ET)", "")),
-    ))
+    from market_history import instant
+    kickoff = instant(game.get("event_start_utc"))
+    if game.get("event_id") and kickoff:
+        identity = json.dumps([game.get("sport","nfl"), str(game["event_id"]), kickoff.isoformat()], separators=(",",":"))
+    else:
+        # Only legacy rows lacking a normalized event identity use the old key.
+        identity = "|".join((
+            str(game.get("Away Team", "")),
+            str(game.get("Home Team", "")),
+            str(game.get("Game Date (ET)", "")),
+        ))
     if game.get("independent_context_enabled"):
         identity += "|independent-context-v1"
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
@@ -689,7 +695,13 @@ def validate_manifest(manifest):
     if not isinstance(top25_only, bool) or (sport != "college" and not top25_only):
         raise ValueError("Invalid college ranking filter; no paid requests made.")
     ids = set()
+    normalized_games = []
+    season, week = manifest["season"], manifest["week"]
+    if sport == "nfl" and (not str(season).isdigit() or not str(week).isdigit()):
+        raise ValueError("Invalid NFL season/week metadata; no paid requests made.")
     for g in games:
+        if not isinstance(g, dict):
+            raise ValueError("Invalid game metadata; no paid requests made.")
         kickoff = instant(g.get("event_start_utc"))
         event = str(g.get("event_id") or "")
         if (not event.isdigit() or event in ids or g.get("sport", "nfl") != sport or not kickoff
@@ -698,8 +710,14 @@ def validate_manifest(manifest):
             raise ValueError("Invalid or no-longer-pregame event; no paid requests made.")
         if sport == "college" and (g.get("scoreboard_state") != "pre" or (top25_only and not any(type(g.get(k)) is int and 1<=g[k]<=25 for k in ("away_rank","home_rank")))):
             raise ValueError("College event must be pregame and include a ranked team when Top 25 filtering is enabled.")
+        if sport == "nfl":
+            for field, expected in (("season", season), ("week", week)):
+                if field in g and str(g[field]) != str(expected):
+                    raise ValueError("Conflicting NFL season/week metadata; no paid requests made.")
+            g = {**g, "season": season, "week": week}
         ids.add(event)
-    return games, manifest["season"], manifest["week"], manifest.get("weekly_slate") or []
+        normalized_games.append(g)
+    return normalized_games, season, week, manifest.get("weekly_slate") or []
 
 def main() -> int:
     log_path = application_directory() / "Betting_Spreads.log"
@@ -802,7 +820,8 @@ def main() -> int:
                 result["market_history_summary"] = compact_context(result["market_history_rows"], game)
             except (OSError, sqlite3.Error, ValueError):
                 result.setdefault("data_gaps", []).append("Local market history unavailable.")
-            result["role_value_watch"] = context.get("role_value_watch") or []
+            from market_value import refresh_watchlist
+            result["role_value_watch"] = refresh_watchlist(context.get("role_value_watch"))
             if context.get("market_history_warning"):
                 result.setdefault("data_gaps", []).append(context["market_history_warning"])
             return result

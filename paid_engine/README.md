@@ -209,3 +209,20 @@ is distinct from a passing touchdown. The tracker does not infer the contract,
 a coach's plan, or current odds from a reported bonus. News feeds are limited to
 explicit dated named reports; absence of a result is not absence of a bonus.
 Use a fresh run rather than cached output to retrieve current reporting.
+
+Contract incentive reports preserve initials and suffixes in player names.
+Only a dated accomplishment with a matching statistic and identifiable
+bonus amount can supersede an older remaining-stat report. Reports with
+additional statistical requirements are excluded from single-market context.
+
+Role & Value Watch requires both a real market-update timestamp and a
+recent retrieval before displaying a price as current. The age is checked
+again at prompt/workbook consumption: observations over 15 minutes old or
+market updates over one hour old are not current, and price-derived
+comparisons are cleared. Old undated watch rows remain research-only.
+
+Matchup cache keys use sport, event ID and normalized UTC kickoff for
+identified events. Older display-date-based files remain on disk but are
+not automatically reused for identified events; obtain fresh analysis for
+selected games. A refresh-incomplete run may see these old entries as
+missing, so keep the selected slate and paid request cap small.

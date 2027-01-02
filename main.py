@@ -1170,11 +1170,17 @@ class ProgressWindow:
 
 def _analysis_cache_path(game: dict, research_only: bool = False) -> Path:
     """Stable local cache key for a specific matchup and kickoff."""
-    identity = "|".join((
-        str(game.get("Away Team", "")),
-        str(game.get("Home Team", "")),
-        str(game.get("Game Date (ET)", "")),
-    ))
+    from market_history import instant
+    kickoff = instant(game.get("event_start_utc"))
+    if game.get("event_id") and kickoff:
+        identity = json.dumps([game.get("sport","nfl"), str(game["event_id"]), kickoff.isoformat()], separators=(",",":"))
+    else:
+        # Only legacy rows lacking a normalized event identity use the old key.
+        identity = "|".join((
+            str(game.get("Away Team", "")),
+            str(game.get("Home Team", "")),
+            str(game.get("Game Date (ET)", "")),
+        ))
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     filename = f"{digest}.research-only.json" if research_only else f"{digest}.json"
     return application_directory() / ("college_analysis_cache" if game.get("sport") == "college" else "analysis_cache") / filename

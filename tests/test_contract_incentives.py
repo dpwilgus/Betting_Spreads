@@ -57,8 +57,37 @@ class IncentiveTests(unittest.TestCase):
         b=article("Week 17: Example Runner needs 90 rushing yards for a $250,000 bonus",url="https://example.com/other")
         report=ci.build_reports(GAME,CANDIDATES,[a,b],RESULTS,NOW)[0]
         self.assertTrue(report["conflicting"])
-        achieved=article("Week 17: Example Runner already earned his $250,000 bonus",NOW,url="https://example.com/achieved")
+        achieved=article("Week 17: Example Runner already earned his $250,000 rushing yards bonus",NOW,url="https://example.com/achieved")
         self.assertFalse(ci.build_reports(GAME,CANDIDATES,[a,achieved],RESULTS,NOW))
+
+    def test_periods_in_roster_names_are_preserved(self):
+        for name in ("Example Runner Jr.", "A.J. Runner", "A. J. Runner"):
+            names={TEAM:[{"name":name}],GAME["Home Team"]:[]}
+            reports=ci.build_reports(GAME,names,[article(f"Week 17: {name} needs 50 rushing yards for a $250,000 contract bonus. Other news.")],RESULTS,NOW)
+            self.assertEqual([(r["player"],r["remaining"]) for r in reports],[(name,50)])
+
+    def test_achievement_requires_same_stat_amount_and_current_scope(self):
+        pending=article("Week 17: Example Runner needs 50 rushing yards for a $250,000 bonus")
+        for other in (
+            "Week 17: Example Runner already earned his $250,000 receiving yards bonus",
+            "Week 17: Example Runner already earned his $125,000 rushing yards bonus",
+            "Week 17: Example Runner already earned his $250,000 bonus",
+            "Week 17: Example Runner already earned his rushing yards contract bonus",
+            "Week 17: Example Runner already earned his $250,000 rushing yards bonus in the 2025 season",
+            "Week 17: Example Runner already earned his $250,000 rushing yards bonus last season",
+            "Week 17: Example Runner already earned his $250,000 rushing yards bonus last week",
+            "Week 17: Example Runner has not yet earned his $250,000 rushing yards bonus",
+        ):
+            with self.subTest(other=other):
+                reported=ci.build_reports(GAME,CANDIDATES,[pending,article(other,NOW)],RESULTS,NOW)
+                self.assertEqual(len(reported),1)
+                self.assertEqual(reported[0]["remaining"],50)
+        self.assertFalse(ci.build_reports(GAME,CANDIDATES,[pending,article("Week 17: Example Runner already earned his $250k rushing yards bonus",NOW)],RESULTS,NOW))
+
+    def test_combined_requirements_are_not_reduced_to_one_stat(self):
+        for separator in ("as well as","along with",",","together with","in addition to","plus","and","or"):
+            a=article(f"Week 17: Example Runner needs 50 rushing yards {separator} three catches for a $250,000 contract bonus")
+            self.assertFalse(ci.build_reports(GAME,CANDIDATES,[a],RESULTS,NOW),separator)
 
     def test_context_does_not_allow_unavailable_unrealistic_or_wrong_market(self):
         report,row,log,_=fixture()
