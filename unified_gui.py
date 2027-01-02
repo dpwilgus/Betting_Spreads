@@ -1,4 +1,4 @@
-"""Shared football launcher; loading schedules does not spend provider credits."""
+"""Shared sports launcher; loading schedules does not spend provider credits."""
 import os
 import queue
 import subprocess
@@ -24,17 +24,43 @@ SETUP = {
     "odds": ("The Odds API", "THE_ODDS_API_KEY","the_odds_api_key","https://the-odds-api.com/"),
 }
 
+
+def build_commands(groups,*,paid,ai,odds,week="",day="",nhl_day="",top25=True):
+    """Route only NHL to its isolated engine; preserve football arguments."""
+    cmds=[]
+    for sport,ids in groups.items():
+        if sport=="nhl":
+            cmd=[sys.executable,str(ROOT/"nhl_runner.py"),"--sport","nhl","--event-ids",",".join(ids)]
+            if nhl_day:cmd+=["--date",nhl_day]
+            if paid:cmd+=["--paid"]
+            if not ai:cmd+=["--no-ai"]
+            cmd+=["--odds-api" if odds else "--no-odds-api"]
+        else:
+            cmd=[sys.executable,str(ROOT/("paid_runner.py" if paid else "main.py")),"--sport",sport,"--event-ids",",".join(ids)]
+            if not paid:cmd+=["--no-gui"]
+            if sport=="nfl" and week:cmd+=["--week",week]
+            if sport=="college":
+                if day:cmd+=["--date",day]
+                if not top25:cmd+=["--all-college-games"]
+            if paid:
+                if odds:cmd+=["--odds-api"]
+            else:
+                if not odds:cmd+=["--no-odds-api"]
+                if not ai:cmd+=["--no-ai"]
+        cmds.append(cmd)
+    return cmds
+
 class Wizard:
     def __init__(self,root):
         self.root=root
-        root.title("Football Research — Slate Builder")
+        root.title("Sports Research — Slate Builder")
         root.geometry("920x720");root.minsize(810,590)
         style=ttk.Style(root)
         style.configure("Heading.TLabel",font=("TkDefaultFont",18,"bold"))
         style.configure("Estimate.TLabel",font=("TkDefaultFont",14,"bold"))
         self.mode=tk.StringVar(value="free");self.ai=tk.BooleanVar(value=True);self.odds=tk.BooleanVar(value=False)
-        self.sports={"nfl":tk.BooleanVar(value=True),"college":tk.BooleanVar(value=False)}
-        self.week=tk.StringVar();self.day=tk.StringVar(value=datetime.now(ET).date().isoformat())
+        self.sports={"nfl":tk.BooleanVar(value=True),"college":tk.BooleanVar(value=False),"nhl":tk.BooleanVar(value=False)}
+        self.week=tk.StringVar();self.day=tk.StringVar(value=datetime.now(ET).date().isoformat());self.nhl_day=tk.StringVar(value=datetime.now(ET).date().isoformat())
         self.top25=tk.BooleanVar(value=True);self.allowance=tk.StringVar(value="1.50")
         self.rates=[tk.StringVar() for _ in range(3)]
         self.events=[];self.checks=[];self.keys={};self.msg=queue.Queue();self.running=False
@@ -55,7 +81,7 @@ class Wizard:
         ttk.Radiobutton(self.frame,text="Free / research engine",variable=self.mode,value="free").pack(anchor="w",pady=8)
         ttk.Label(self.frame,text="Independent research, optional free-provider AI, and optional sportsbook lines.",wraplength=780).pack(anchor="w",padx=24)
         ttk.Radiobutton(self.frame,text="Paid / Gold Standard engine",variable=self.mode,value="paid").pack(anchor="w",pady=(24,8))
-        ttk.Label(self.frame,text="OpenAI web-assisted analysis, full-depth NFL sections, and college-tailored paid analysis. API billing is separate from ChatGPT Plus.",wraplength=780).pack(anchor="w",padx=24)
+        ttk.Label(self.frame,text="OpenAI web-assisted analysis, full-depth NFL sections, college-tailored analysis, and experimental NHL analysis. API billing is separate from ChatGPT Plus.",wraplength=780).pack(anchor="w",padx=24)
         self.nav(None,self.screen2)
     def existing(self,name):
         import keyring
@@ -96,14 +122,15 @@ class Wizard:
             messagebox.showerror("API setup","Configure The Odds API key or disable live odds.");return
         self.screen3()
     def screen3(self):
-        self.clear("Choose sports","NFL and college football share the launcher and historical quote archive. Select up to 16 games total.")
-        for key,name in (("nfl","NFL"),("college","College football")):
+        self.clear("Choose sports","NFL, college football, and experimental NHL share the launcher. Hockey has separate workbooks and history. Select up to 16 games total.")
+        for key,name in (("nfl","NFL"),("college","College football"),("nhl","NHL hockey — experimental")):
             ttk.Checkbutton(self.frame,text=name,variable=self.sports[key]).pack(anchor="w",pady=7)
-        for name in ("NBA — planned","College basketball — planned","Hockey — planned"):
+        for name in ("NBA — planned","College basketball — planned"):
             ttk.Checkbutton(self.frame,text=name,state="disabled").pack(anchor="w",pady=4)
         ttk.Label(self.frame,text="NFL week (blank = current scoreboard)").pack(anchor="w",pady=(18,2));ttk.Entry(self.frame,textvariable=self.week,width=12).pack(anchor="w")
         ttk.Label(self.frame,text="College date (ET, YYYY-MM-DD; blank = next 7 days)").pack(anchor="w",pady=(12,2));ttk.Entry(self.frame,textvariable=self.day,width=18).pack(anchor="w")
         ttk.Checkbutton(self.frame,text="Top 25 Rankings Only",variable=self.top25).pack(anchor="w",pady=5)
+        ttk.Label(self.frame,text="NHL date (ET, YYYY-MM-DD)").pack(anchor="w",pady=(12,2));ttk.Entry(self.frame,textvariable=self.nhl_day,width=18).pack(anchor="w")
         self.nav(self.screen2,self.load_games,"Load games")
     def load_games(self):
         if not any(x.get() for x in self.sports.values()):messagebox.showerror("Sports","Choose at least one sport.");return
@@ -111,18 +138,24 @@ class Wizard:
             week=int(self.week.get()) if self.week.get() else None
             if week is not None and not 1<=week<=18:raise ValueError
             day=date.fromisoformat(self.day.get()) if self.day.get() else None
+            nhl_day=date.fromisoformat(self.nhl_day.get()) if self.sports["nhl"].get() else None
         except ValueError:
             messagebox.showerror("Date or week","Enter week 1–18 and date YYYY-MM-DD, or leave blank.");return
         selected=[k for k,v in self.sports.items() if v.get()];top25=self.top25.get()
-        self.clear("Loading games","Fetching public ESPN schedules only. No AI or Odds API requests.")
+        self.clear("Loading games","Fetching public ESPN and NHL schedules only. No AI or Odds API requests.")
         def work():
             from main import fetch_scoreboard,extract_games,game_is_no_longer_pregame
             from college_football import fetch_college_games
             groups=[];errors=[]
             for sport in selected:
                 try:
-                    games,season,label=extract_games(fetch_scoreboard(week)) if sport=="nfl" else fetch_college_games(day, top25_only=top25)
-                    groups.extend((sport,g) for g in games if g.get("event_id") and not game_is_no_longer_pregame(g) and pregame_event(g))
+                    if sport=="nhl":
+                        from nhl_research import fetch_nhl_games,is_pregame
+                        games,season,label=fetch_nhl_games(nhl_day)
+                        groups.extend((sport,g) for g in games if is_pregame(g))
+                    else:
+                        games,season,label=extract_games(fetch_scoreboard(week)) if sport=="nfl" else fetch_college_games(day, top25_only=top25)
+                        groups.extend((sport,g) for g in games if g.get("event_id") and not game_is_no_longer_pregame(g) and pregame_event(g))
                 except Exception as exc:errors.append(f"{sport}: {exc}")
             self.msg.put(("games",(groups,errors)))
         threading.Thread(target=work,daemon=True).start();self.root.after(100,self.poll)
@@ -162,7 +195,7 @@ class Wizard:
         self.checks=[]
         for sport,g in self.events:
             b=tk.BooleanVar(value=False);self.checks.append(b)
-            name="NFL" if sport=="nfl" else "CFB"
+            name={"nfl":"NFL","college":"CFB","nhl":"NHL"}[sport]
             ttk.Checkbutton(content,text=f"{name} | {g['Away Team']} at {g['Home Team']} — {g['Game Date (ET)']}",variable=b,command=self.update_cost).pack(anchor="w",pady=6)
         self.nav(self.screen3,self.start,"Run selected games");self.update_cost()
     def set_all(self,value):
@@ -190,20 +223,8 @@ class Wizard:
         try:cost,basis=self.get_estimate(n)
         except ValueError:messagebox.showerror("Estimate","Enter a valid allowance.");return
         if not messagebox.askyesno("Run analysis",f"Run {n} game(s)?\nPaid AI estimate: USD {cost:.2f} (not a cap). {basis}.\nOdds API: {'enabled; quota may be used' if self.odds.get() else 'disabled'}."):return
-        cmds=[]
-        for sport,ids in groups.items():
-            cmd=[sys.executable,str(ROOT/("paid_runner.py" if paid else "main.py")),"--sport",sport,"--event-ids",",".join(ids)]
-            if not paid:cmd+=["--no-gui"]
-            if sport=="nfl" and self.week.get():cmd+=["--week",self.week.get()]
-            if sport=="college":
-                if self.day.get():cmd+=["--date",self.day.get()]
-                if not self.top25.get():cmd+=["--all-college-games"]
-            if paid:
-                if self.odds.get():cmd+=["--odds-api"]
-            else:
-                if not self.odds.get():cmd+=["--no-odds-api"]
-                if not self.ai.get():cmd+=["--no-ai"]
-            cmds.append(cmd)
+        cmds=build_commands(groups,paid=paid,ai=self.ai.get(),odds=self.odds.get(),week=self.week.get(),
+                            day=self.day.get(),nhl_day=self.nhl_day.get(),top25=self.top25.get())
         self.clear("Running selected slate","Each sport produces its own workbook. Keep this window open; provider usage appears below.")
         self.log=ScrolledText(self.frame,height=25,wrap="word");self.log.pack(fill="both",expand=True);self.running=True
         def run():

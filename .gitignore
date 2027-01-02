@@ -18,3 +18,9 @@ college_analysis_cache/
 analysis_cache/
 paid_engine/college_paid_cache/
 paid_engine/CFB_Matchups_Paid.xlsx
+
+# Experimental NHL artifacts; never commit local historical or workbook output.
+NHL_Matchups.xlsx
+NHL_Matchups_Paid.xlsx
+NHL_Research_History.xlsx
+nhl_research_history.sqlite3*

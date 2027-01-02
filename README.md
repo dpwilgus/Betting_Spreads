@@ -358,3 +358,79 @@ identified events. Older display-date-based files remain on disk but are
 not automatically reused for identified events; obtain fresh analysis for
 selected games. A refresh-incomplete run may see these old entries as
 missing, so keep the selected slate and paid request cap small.
+
+## Experimental NHL hockey (feature/nhl-experimental only)
+
+The unified launcher has a separate NHL checkbox and Eastern game date field.
+Select the sport, date, then the individual **pregame** matchups. The combined
+GUI selection limit stays at 16 games. NFL/college commands and paid-engine
+files are unchanged; every NHL run uses `nhl_runner.py`.
+
+### First live test (no AI or Odds API)
+```bash
+python nhl_runner.py --date 2027-01-02 --no-ai --no-odds-api
+```
+
+With free-model ranking:
+```bash
+python nhl_runner.py --date 2027-01-02 --no-odds-api
+```
+
+To use the existing paid OpenAI key and model, opt in with `--paid`.
+To request sportsbook quotes, opt in with `--odds-api` (the NHL CLI defaults
+to disabled). The GUI passes only checked event IDs; when using the CLI without
+`--event-ids`, all eligible pregame games on the selected date are selected,
+up to 16. Paid NHL makes at most one OpenAI Responses request per selected
+game, with web research and usage logged to the existing usage ledger. Free
+AI uses the existing free-provider fallback; it never enables paid fallback.
+No-AI analysis still uses source-backed player and team data.
+
+### Output and evidence
+
+- `NHL_Matchups.xlsx` (free or no AI), `NHL_Matchups_Paid.xlsx` (paid), and
+  `NHL_Research_History.xlsx` are separate from football files.
+- Daily Matchups, Best Overall Bets (up to ten), individual matchup sheets
+  with form/game summary, up to five player props and three distinct anytime
+  goalscorers, live game-market snapshots, availability, gaps and links.
+- Public NHL schedule, active roster, club stats, player game logs and completed
+  team results; ESPN injury reports where available. Player research is bounded
+  to ten candidate log requests per team. Only prior-date logs with known
+  statistics are used; no missing stat is replaced with zero. Out, day-to-day,
+  questionable, suspended and scratched players are excluded when reported.
+  Recent time on ice is included where supplied.
+- Supported full-game skater markets: shots on goal, points, assists, blocked
+  shots, power-play points (only where actual per-game values are supplied).
+  Anytime goals are separate and never duplicate the goal market as a prop.
+  Goalies are deliberately excluded until a reliable starting-goalie source
+  is integrated; no weather adjustment for the usual indoor venue. Actual
+  availability, lines and opponent goalie must be confirmed. Evidence shortages
+  are disclosed rather than inventing a fixed count.
+- The Odds API uses its documented `icehockey_nhl` sport key, exact event
+  matching and listed-market discovery, with the shared quota reserve. One
+  US region and at most nine listed markets plus discovery per game (up to ten
+  credits/game conservatively; actual charges may be lower). An API failure
+  or unavailable balance stops subsequent requests; no speculative retry.
+  Exact player/side/point/book/price and actual market update time are required
+  for verification. No line or price is created by the AI. Captured prices
+  expire after 15 minutes of retrieval or one hour of market age.
+- Independent historical hit proportions plus recent usage inform choices;
+  displayed weighted rates are descriptive, not calibrated probabilities or
+  expected value. AI chooses among validated candidate IDs, not invented
+  player markets. The paid model can investigate matchup context via web search;
+  its narrative is labeled separately as AI interpretation.
+- NHL history freezes the first pregame selection set per event/strategy,
+  stores exact captured price observations separately, and settles against
+  official final NHL boxscores on subsequent runs. Three distinct prior events
+  with comparable same-player/team market observations may anchor a research
+  threshold, but a prior line is **not** a live line. Missing player/stat
+  results are Review, never assumed zeros or automatically graded as voids.
+  Grade/update with no AI or Odds API requests:
+```bash
+python nhl_runner.py --history-only
+```
+
+This branch is a first NHL implementation, not validated yet against a live
+slate. It uses source-specific public JSON endpoints, which can change without
+notice. Regression fixtures cover the supported shapes, quota guards,
+selection and grading; verify a small live slate before expanding. No NHL
+or football PR is merged automatically.
