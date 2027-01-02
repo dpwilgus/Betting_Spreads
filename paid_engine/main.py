@@ -407,7 +407,8 @@ def write_overall(workbook, games, analyses):
                     continue
                 seen.add(identity)
                 candidates.append([matchup, title, pick.get("player_or_team"), pick.get("bet_description"),
-                                   line, pick.get("estimated_hit_probability", 0), pick.get("confidence", 0),
+                                   line+(" — earlier slate capture; refresh" if analysis.get("slate_retained") else ""),
+                                   pick.get("estimated_hit_probability", 0), pick.get("confidence", 0),
                                    pick.get("statistical_rationale"), pick.get("risk_factors")])
     candidates.sort(key=lambda row: (row[6], row[5]), reverse=True)
     for row in candidates[:10]:
@@ -425,20 +426,51 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     college = bool(games and games[0].get("sport") == "college")
     experimental = any(game.get("independent_context_enabled") for game in games)
     output = application_directory() / ("CFB_Matchups_Paid.xlsx" if college else "NFL_Weekly_Matchups_Context.xlsx" if experimental else "NFL_Weekly_Matchups.xlsx")
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Weekly Matchups"
+    from slate_accumulation import Slate, scope_for
+    def recover_reported(sheet):
+        # Paid's shortlist uses displayed reported lines, confidence and
+        # estimate, not reconstructed independent quote verification.
+        if "CACHED ANALYSIS" in str(sheet["A3"].value or ""):
+            return {"analysis":{"cache_reused":True}}
+        sections={"TOP BETTING OPPORTUNITIES":"picks", **{title:key for key,title in EXTRA_SECTIONS}}
+        analysis={}
+        for row in range(1,sheet.max_row+1):
+            key=sections.get(sheet.cell(row,1).value)
+            if not key:continue
+            candidates=[]
+            for values in sheet.iter_rows(min_row=row+2,max_col=10,values_only=True):
+                if not isinstance(values[0],int):break
+                try:
+                    probability=float(str(values[6]).rstrip("%"))
+                    confidence=float(values[7])
+                except (ValueError,TypeError):continue
+                if not (0<=probability<=100 and 1<=confidence<=10):continue
+                candidates.append({"rank":values[0],"market_type":values[1],"player_or_team":values[2],
+                                   "bet_description":values[3],"market_line":values[4],"play_threshold":values[5],
+                                   "estimated_hit_probability":probability,"confidence":confidence,
+                                   "statistical_rationale":values[8],"risk_factors":values[9]})
+            analysis[key]=candidates
+        return {"analysis":analysis} if analysis else None
+    state=Slate(output,scope_for("college" if college else "nfl",season,week,"paid"),recover_reported)
+    state.merge([{"game":g,"payload":{"analysis":a},
+                  "failed":game_is_no_longer_pregame(g) or a.get("ai_provider")=="Unavailable" or a.get("analysis_failed") is True}
+                 for g,a in zip(games,analyses)])
+    workbook=state.workbook
+    state.clear("Weekly Matchups","Best Overall Bets","Sportsbook History","Role & Value Watch")
+    if history is not None:state.clear("Historical Results")
+    sheet=workbook.create_sheet("Weekly Matchups",0)
     sheet.sheet_view.showGridLines = False
     sheet.append(["College Football Matchups — Paid" if college else "NFL Weekly Matchups"])
     sheet.append([
-        f"Season: {season}", f"Week: {week}",
+        f"Season: {season}", f"Slate: {week}" if college else f"Week: {week}",
         f"Updated: {datetime.now(ET).strftime('%Y-%m-%d %I:%M %p ET')}",
     ])
     sheet.append([])
-    headers = ["Game Date (ET)", "Away Team", "Home Team", "Betting Line", "Game Status"]
+    headers = ["Game Date (ET)", "Away Team", "Home Team", "Betting Line", "Game Status", "Last generated UTC", "Slate status"]
     sheet.append(headers)
-    for game in games:
-        sheet.append([game.get(header, "") for header in headers])
+    for entry in state.entries:
+        game=entry["game"]
+        sheet.append([game.get(header, "") for header in headers[:5]] + [entry.get("captured") or "Legacy capture",state.display_status(entry)])
 
     sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
     sheet["A1"].font = Font(bold=True, size=16, color="FFFFFF")
@@ -451,21 +483,25 @@ def write_workbook(games: list[dict], analyses: list[dict], season: object, week
     for row in sheet.iter_rows(min_row=5):
         for cell in row:
             cell.alignment = Alignment(vertical="center", wrap_text=True)
-    for col, width in enumerate([27, 24, 24, 24, 22], 1):
+    for col, width in enumerate([27, 24, 24, 24, 22,28,32], 1):
         sheet.column_dimensions[get_column_letter(col)].width = width
     sheet.freeze_panes = "A5"
-    sheet.auto_filter.ref = f"A4:E{sheet.max_row}"
+    sheet.auto_filter.ref = f"A4:{get_column_letter(len(headers))}{sheet.max_row}"
 
-    used = {sheet.title}
-    for game, analysis in zip(games, analyses):
-        _write_matchup_sheet(workbook, game, analysis, used)
+    state.render_new(lambda wb,e,used:_write_matchup_sheet(wb,e["game"],e["payload"]["analysis"],used))
+    games,analyses=state.ranking_inputs()
 
     write_overall(workbook, games, analyses)
     if history is not None:
         add_history_sheet(workbook, history)
     market_history_sheet(workbook, games, analyses)
     value_watch_sheet(workbook, games, analyses)
-    workbook.save(output)
+    if state.legacy_count:
+        overall=workbook["Best Overall Bets"]
+        cell=overall["A1"]
+        cell.value=str(cell.value or "")+state.legacy_warning()
+        overall.row_dimensions[cell.row].height=90
+    state.save()
     return output
 
 
@@ -886,6 +922,7 @@ def main() -> int:
                 except Exception as exc:
                     failures.append(f"{matchup}: {exc}")
                     analyses.append({
+                        "analysis_failed": True,
                         "summary": "AI research could not be completed or no cached analysis was available.",
                         "game_script": "",
                         "picks": [],

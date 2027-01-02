@@ -74,6 +74,26 @@ def rebuild_shortlist(source: Path, output: Path) -> int:
         raise ValueError("Choose a different output path so the source workbook is preserved.")
     workbook = load_workbook(source)
     try:
+        from slate_accumulation import META,_read_meta
+        if META in workbook.sheetnames:
+            data=_read_meta(workbook)
+            entries=[e for e in data["entries"] if e.get("payload")]
+            games=[e["game"] for e in entries]
+            analyses=[{**e["payload"]["analysis"],"slate_retained":True} for e in entries]
+            if any(a.get("picks") or a.get("touchdown_scorers") for a in analyses):
+                raise ValueError("Offline research-only rebuild cannot reverify paid or quoted picks.")
+            for a in analyses:
+                for section in ("research_based_picks","research_based_touchdown_scorers"):
+                    a[section]=[{**p,"research_origin":"workbook_research"} for p in a.get(section,[])]
+            if "Best Overall Bets" in workbook.sheetnames:del workbook["Best Overall Bets"]
+            _write_best_overall_sheet(workbook,games,analyses)
+            count=sum(isinstance(row[0].value,int) for row in workbook["Best Overall Bets"].iter_rows(min_row=5))
+            with tempfile.NamedTemporaryFile(dir=output.parent,suffix=".xlsx",prefix=".shortlist-",delete=False) as handle:
+                temporary=Path(handle.name)
+            try:
+                workbook.save(temporary);temporary.replace(output)
+            finally:temporary.unlink(missing_ok=True)
+            return count
         weekly = workbook["Weekly Matchups"]
         fields = ["Game Date (ET)", "Away Team", "Home Team", "Betting Line", "Game Status"]
         if tuple(c.value for c in weekly[4][:5]) != tuple(fields):
