@@ -46,6 +46,12 @@ _REMAIN = (
 _BONUS = re.compile(r"\b(?:contract|performance)\s+(?:incentives?|bonus(?:es)?)\b|\b(?:incentives?|bonus(?:es)?)\b", re.I)
 _UNCERTAIN = re.compile(r"\?|\b(?:rumou?r\w*|speculat\w*|unconfirmed|reportedly may|last season|next season|last year|next year|already (?:earned|met|hit|reached|secured|achieved)|no longer needs|does not need|did not need|not need|needed|previously needed|after last week's game)\b", re.I)
 _ACHIEVED = re.compile(r"\b(?:already\s+)?(?:earned|met|hit|reached|secured|achieved|unlocked|clinched)\b.{0,55}\b(?:incentive|bonus)\b", re.I)
+# Other statistical requirements are not safe to drop from a single-stat
+# milestone, regardless of how they are joined in the report.
+_EXTRA_STAT = re.compile(r"\b(?:yards?|receptions?|catches?|touchdowns?|tds?|carr(?:y|ies)|attempts?|completions?|snaps?|games?|wins?|percentage|starts?|sacks?|tackles?|interceptions?|targets?|points?)\b|%", re.I)
+_TEMPORAL = re.compile(r"\b(?:playoff game|postseason|preseason|last week|last season|next season|last year|next year)\b", re.I)
+_CONDITIONAL = re.compile(r"\b(?:if|unless|as long as|provided that|will not play|won.t play|sit out|inactive)\b", re.I)
+_MONEY = re.compile(r"\$\s*(\d[\d,]*(?:\.\d+)?)\s*(million|thousand|[mk])?\b", re.I)
 _WORDS = dict(zip("one two three four five six seven eight nine ten".split(), range(1, 11)))
 _SINGULAR = {"reception":"receptions","catch":"catches","carry":"carries","completion":"completions",
              "passing touchdown":"passing touchdowns","rushing touchdown":"rushing touchdowns","receiving touchdown":"receiving touchdowns",
@@ -58,6 +64,41 @@ def key(value):
 
 def _mentions(text, value):
     return bool(value and re.search(r"(?<!\w)" + re.escape(str(value)) + r"(?!\w)", text, re.I))
+
+
+def _clauses(field, names):
+    # Preserve the punctuation of exact current roster names (e.g. A.J.
+    # Brown and Brian Robinson Jr.) when splitting article sentences.
+    spans = [m.span() for _, name in names for m in
+             re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", field, re.I)]
+    start = 0
+    for separator in re.finditer(r"[;\n]|(?<=[.!?])\s+|\s+but\s+", field):
+        if (separator.group().isspace() and "\n" not in separator.group() and separator.start() > 0
+                and field[separator.start()-1] == "." and any(a <= separator.start()-1 < b for a,b in spans)):
+            continue
+        yield field[start:separator.start()]
+        start = separator.end()
+    yield field[start:]
+
+
+def _bonus_amount(clause):
+    matches = list(_MONEY.finditer(clause))
+    if len(matches) != 1:
+        return None
+    raw, scale = matches[0].groups()
+    try:
+        from decimal import Decimal
+        return Decimal(raw.replace(",", "")) * {"million":1000000,"m":1000000,"thousand":1000,"k":1000}.get((scale or "").casefold(),1)
+    except ArithmeticError:
+        return None
+
+
+def _stat_identity(clause):
+    matches = set()
+    for m in re.finditer(r"\b"+_UNIT+r"\b", clause, re.I):
+        metric = _SINGULAR.get(m["metric"].casefold(), m["metric"].casefold())
+        matches.add(METRICS[metric][1])
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def applies(game):
@@ -129,7 +170,7 @@ def build_reports(game, candidates, articles, team_results=None, now=None):
         if article_weeks and int(game["week"]) not in article_weeks:
             continue
         for field in fields:
-            for clause in re.split(r"[;\n]|(?<=[.!?])\s+|\s+but\s+", field):
+            for clause in _clauses(field, names):
                 clause = " ".join(clause.split())
                 if (not _BONUS.search(clause) or not re.search(r"\$\s*\d|\b(?:contract|performance)\b",clause,re.I)
                         or re.search(r"\b(?:fantasy|sportsbook|parlay|betting|promo(?:tion)?)\b",clause,re.I)):
@@ -149,17 +190,23 @@ def build_reports(game, candidates, articles, team_results=None, now=None):
                     continue
                 if not weeks and not (_mentions(clause, opponent) or _mentions(clause, str(opponent).split()[-1])) and prior is None:
                     continue
-                identity = (team, key(player))
-                if _ACHIEVED.search(clause) and not re.search(r"\b(?:to|would|could|can|will)\s+(?:earn|meet|hit|reach|secure|achieve|unlock)\b", clause, re.I):
-                    achieved[identity] = max(achieved.get(identity, date), date)
-                    continue
-                if _UNCERTAIN.search(clause) or re.search(r"\b(?:if|unless|as long as|provided that|will not play|won.t play|sit out|inactive)\b",clause,re.I):
-                    continue
-                # Reject explicit different seasons or a prior playoff game.
-                if re.search(r"\b(?:playoff game|postseason|preseason|last week)\b", clause, re.I):
+                # Completion reports must pass the same current-season and
+                # game-scope checks as remaining milestones before suppressing
+                # anything. Ambiguous achievements never erase unrelated bonuses.
+                if _TEMPORAL.search(clause) or _CONDITIONAL.search(clause):
                     continue
                 years = re.findall(r"\b(20\d{2})\s+(?:NFL\s+)?season\b", clause, re.I)
                 if years and any(str(game.get("season")) != y for y in years):
+                    continue
+                amount = _bonus_amount(clause)
+                if _ACHIEVED.search(clause):
+                    stat = _stat_identity(clause)
+                    uncertain = re.search(r"\?|\b(?:not|never|may|might|could|would|will|can|to|rumou?r\w*|speculat\w*|unconfirmed)\b|n.t\s+(?:yet\s+)?(?:earned|met|hit|reached|secured|achieved)", clause, re.I)
+                    if stat and amount is not None and not uncertain:
+                        identity = (team, key(player), stat, amount)
+                        achieved[identity] = max(achieved.get(identity, date), date)
+                    continue
+                if _UNCERTAIN.search(clause):
                     continue
                 subject = re.escape(player) + r"(?:\s*[:,—-]\s*|\s+)(?:(?:still|now|currently|reportedly)\s+)?"
                 matches = [m for pattern in _REMAIN for m in re.finditer(subject + pattern, clause, re.I)]
@@ -169,7 +216,8 @@ def build_reports(game, candidates, articles, team_results=None, now=None):
                 suffix = clause[m.end():]
                 # Additional statistical conditions may materially change the
                 # milestone; don't turn a combined bonus into one independent prop.
-                if re.search(r"\b(?:and|or|plus)\b.{0,70}\b(?:yards?|receptions?|catches?|touchdowns?|tds?|carries|attempts?|snaps|games|wins|percentage)\b", suffix, re.I):
+                if (re.search(r"\b(?:\d[\d,.]*|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen)\s*(?:(?:more|additional|rushing|receiving|passing|offensive|defensive)\s+)*"+r"(?:"+_EXTRA_STAT.pattern+r")", suffix, re.I)
+                        or re.search(r"\b(?:and|or|plus|as well as|along with|in addition to|together with|combined with|coupled with)\b.{0,100}"+r"(?:"+_EXTRA_STAT.pattern+r")", suffix, re.I)):
                     continue
                 raw = m["count"].casefold()
                 count = _WORDS[raw] if raw in _WORDS else int(raw.replace(",",""))
@@ -182,16 +230,19 @@ def build_reports(game, candidates, articles, team_results=None, now=None):
                        "publisher": str(article.get("publisher") or "")[:100],
                        "report": clause[:300], "eligible": False, "status": "Reported milestone; independent workload check pending."}
                 group = reports.setdefault((team,key(player),field_name), {})
-                previous = group.get(count)
+                bonus_key = (count, amount)
+                previous = group.get(bonus_key)
                 if not previous or row["published"] > previous["published"]:
-                    group[count] = row
+                    group[bonus_key] = row
     result = []
     for (team, player, _stat), group in reports.items():
-        values = [r for r in group.values() if (team, player) not in achieved or parse_time(r["published"]) > achieved[(team, player)]]
+        values = [r for (_count, amount), r in group.items()
+                  if amount is None or (team, player, _stat, amount) not in achieved
+                  or parse_time(r["published"]) > achieved[(team, player, _stat, amount)]]
         if not values:
             continue
         row = max(values, key=lambda r:r["published"])
-        if len(values) > 1:
+        if len({r["remaining"] for r in values}) > 1:
             row = {**row,"conflicting":True,"status":"Conflicting remaining counts; excluded from prop context."}
         result.append(row)
     # A bounded, team-balanced set: don't crowd out matchups or odds evidence.

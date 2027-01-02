@@ -137,7 +137,10 @@ def build_watchlist(game,research,usage,history,now=None):
     start=instant(game.get("event_start_utc"))
     if not start or now>=start: return []
     cutoff=min(now,start)
-    current=[r for q in independent_rows(game,research)
+    # Archive normalization may use observation time as an unknown market
+    # update time. Keep that fallback out of the live-price freshness check.
+    current=[{**r, "market_updated_at":q.get("market_updated_at")}
+             for q in independent_rows(game,research)
              if research.get("odds_api_enabled") is True and (r:=normalize(q,origin="odds_api",now=now))]
     articles=research.get("role_news") or []
     candidates=[]
@@ -247,14 +250,36 @@ def _row(game,history,team,player,market,side,point,signal,news,source,values,hi
             "emerging":bool(signal["sustained"] or signal["breakout"]),
             "observations":", ".join(f"{v:g}" for v in values),
             "hits":hits,"sample":sample,"pushes":pushes,"price":live_text,"break_even":be,
+            "observed_at":live["observed_at"] if live else None,
+            "market_updated_at":live["market_updated_at"] if live else None,
             "comparison":hits/sample-be if be is not None and sample>=3 else None,"historical_reference":prior,
             "news":" | ".join(f"{stamp.date()}: {headline}" for stamp,headline,_ in news),
             "news_sources":[url for _,_,url in news],"source":source,"conditional":conditional,"risk":risk}
 
+def refresh_watchlist(watch, now=None):
+    """Revalidate volatile price labels without altering historical samples.
+
+    Older saved rows lack timestamps: they cannot claim current prices. Strip
+    price-derived comparisons as soon as either freshness window expires.
+    """
+    now = now or datetime.now(timezone.utc)
+    result = []
+    for row in watch or []:
+        item = dict(row)
+        if not _is_current_quote(item, now):
+            if item.get("basis") == "Current independent line":
+                item["basis"] = "Saved same-event line (not current)"
+            item["price"] = "Not verified in this run"
+            item["break_even"] = None
+            item["comparison"] = None
+        result.append(item)
+    return result
+
+
 def write_matchup_watch(sheet, row, analysis, columns):
     """A concise per-game summary; the shared tab carries full evidence."""
     from openpyxl.styles import Alignment, Font, PatternFill
-    watch = analysis.get("role_value_watch") or []
+    watch = refresh_watchlist(analysis.get("role_value_watch"))
     if not watch:
         return row
     sheet.merge_cells(start_row=row,start_column=1,end_row=row,end_column=columns)
@@ -287,7 +312,7 @@ def add_sheet(workbook,games,analyses):
         if isinstance(v,str) and v.startswith(("=","+","-","@")):return "'"+v
         return v
     for g,a in zip(games,analyses):
-        for r in a.get("role_value_watch",[]):
+        for r in refresh_watchlist(a.get("role_value_watch")):
             values=[f"{g.get('Away Team')} at {g.get('Home Team')}",r["player"],r["team"],r["selection"],r["basis"],r["role"],r["observations"],
                 f"{r['hits']}/{r['sample']} ({r['pushes']} push(es))",r["price"],round(r["break_even"]*100,1) if r["break_even"] is not None else None,
                 round(r["comparison"]*100,1) if r["comparison"] is not None else None,r["historical_reference"],r["news"],r["risk"],r["source"]," | ".join(r["news_sources"])]
